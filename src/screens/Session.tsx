@@ -7,6 +7,7 @@ import { OpenCard } from '../cards/OpenCard'
 import { ResultBox } from '../cards/SelfGrade'
 import type { Api, CourseData, Stats } from '../data/api'
 import { LEVEL_LABEL } from '../game/levels'
+import { areaShort } from '../lib/areas'
 import { nextStreak, pointsFor } from '../game/points'
 import { MathInline, MathText } from '../math/MathText'
 import { pickNext, type PickFilter } from '../session/picker'
@@ -135,7 +136,7 @@ export function Session({ data, filter, api, onExit }: { data: CourseData; filte
         <span className="tag">{TYPE_LABEL[current.type]}</span>
         <span className="tag plain">{LEVEL_LABEL[current.level ?? 2]}</span>
         {rare && <span className="tag rare">Sällsynt · {concept?.exam_count ?? 0} tentor</span>}
-        {concept && <span className="tag plain">F{concept.lecture}</span>}
+        {concept && <span className="tag plain">{areaShort(concept.lecture)}</span>}
       </div>
       <section className="panel stack" style={{ gap: 6 }}>
         <h2 className="muted" style={{ fontSize: 14, fontWeight: 500 }}><MathInline md={concept?.title ?? ''} /> · {TYPE_LABEL[current.type]}</h2>

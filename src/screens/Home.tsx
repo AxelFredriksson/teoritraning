@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import type { CourseData } from '../data/api'
 import { LEVEL_SCOPES, readMaxLevel, saveMaxLevel } from '../game/levels'
+import { areaShort } from '../lib/areas'
 import type { PickFilter } from '../session/picker'
 
 export function Home({
@@ -87,7 +88,7 @@ export function Home({
         <div className="row">
           <button className="chip" onClick={() => onStart({ unseenOnly: true, maxLevel })}>Aldrig sedda</button>
           {lectures.map((l) => (
-            <button key={l} className="chip" onClick={() => onStart({ lecture: l, maxLevel })}>F{l}</button>
+            <button key={l} className="chip" onClick={() => onStart({ lecture: l, maxLevel })}>{areaShort(l)}</button>
           ))}
         </div>
       </section>

@@ -26,6 +26,21 @@ Output: `bank/<kurs>/parts/LNN.json`, as UTF-8 JSON with LF line endings, in the
 - Never state a fact, formula or convention that no trusted source contains. If two trusted sources disagree, follow the lecture or solution the exam uses, and say so in the reference answer.
 - Lectures with no trusted lecture PDF (for TPPE29: Fö 2, 3, 8, 9, 10) still get cards, grounded in faktakunskaper and the exam solutions.
 
+## Areas: Begrepp (lecture 0) and the lectures
+
+The app groups concepts by `lecture`, which is really the **area** the concept is practised under:
+
+- **`lecture: 0` is the area "Begrepp"**: the course's pure terms, one concept per faktakunskaper keyword (or a few tightly related neighbouring rows). These train the exam's "Förklara kortfattat följande begrepp" task. Each has at least one `content` card with `answerMode: "open"`, prompt "Förklara kortfattat begreppet **X**.", a 1–3 sentence `referenceAnswerMd` grounded in the faktakunskaper row and the lecture, and a short `rubricMd` with the 2–3 points a full answer needs. Every faktakunskaper row must appear in the `factRefs` of some lecture-0 concept.
+- **`lecture: N` (N ≥ 1)** holds what the lecture adds beyond terms: formulas and exact definitions, derivations, and theory/discussion questions in the style of the exam's task 3, plus calc cards when a run asks for them.
+- The concept **id keeps the source lecture number** whatever its area: a term from Fö6 is `tppe29-6-fra` with `lecture: 0`. Existing concepts are moved between areas by changing `lecture` only; ids never change.
+- Do not ask the same question in both areas: a term's plain definition lives in Begrepp; the lecture concept asks for the formula, the derivation or the discussion.
+
+Card patterns for the lecture areas (all `open`, graded by the AI against `rubricMd`):
+
+- **Formelkort** (`content`): "Ange formeln för X och förklara beteckningarna." The rubric lists the formula, every symbol, and when it applies (conventions, assumptions).
+- **Härledningskort** (`reasoning`): "Härled …" / "Visa att …". Only derivations a trusted source shows (an exam solution or lecture slides). The rubric lists the steps.
+- **Teorifrågor** (`reasoning`): "Beskriv / Förklara / Diskutera …", in the style of exam task 3. The rubric has one point per exam point (3–4), plus common mistakes. Questions similar to the exam's are welcome when the lecture slides or faktakunskaper answer them; never invent the facit.
+
 ## Concept
 
 ```json
@@ -45,7 +60,7 @@ Output: `bank/<kurs>/parts/LNN.json`, as UTF-8 JSON with LF line endings, in the
 
 - `id`: `<kurs>-<lecture>-<slug>`, e.g. `tppe29-6-fra`. The slug is lower-case ASCII with hyphens (å/ä → a, ö → o). It never contains the faktakunskaper row number, because the list may change.
 - `kind`: `"sats"` | `"definition"` | `"metod"` | `"begrepp"`. Use `metod` for calculation procedures (e.g. pricing in a binomial tree), `definition` for exact definitions, `sats` for named results (e.g. put-call-paritet), and `begrepp` for everything else.
-- `lecture`: a positive integer, taken from the faktakunskaper Föreläsning column or from the lecture where the concept is taught.
+- `lecture`: the area (see above): `0` for a pure term in Begrepp, otherwise the lecture number from the faktakunskaper Föreläsning column or the lecture where the concept is taught.
 - `examCount` / `examRefs` / `factRefs`: from the concept plan (`extract/work/plan-LNN.md`). `examRefs` use the form `"YYYY-MM-DD #<task><subtask>"`.
 - `statementMd`: a short, correct statement of the concept in Swedish.
 - `cards`: at least one.

@@ -125,3 +125,13 @@ test('concept reset can be cancelled', async () => {
   expect(screen.queryByRole('button', { name: 'Ja, återställ begreppet' })).toBeNull()
   expect(onResetConcept).not.toHaveBeenCalled()
 })
+
+test('hides a concept whose every card is retired and labels area 0 Begrepp', () => {
+  const d = data()
+  d.concepts.push(concept({ id: 'gone', title: 'Pensionerat', lecture: 10 }), concept({ id: 'term', title: 'Termen', lecture: 0 }))
+  d.cards.push(card({ id: 'g1', concept_id: 'gone', status: 'retired' }), card({ id: 't1', concept_id: 'term' }))
+  render(<Overview data={d} onBack={() => {}} onPractice={() => {}} />)
+  expect(screen.queryByRole('button', { name: /Pensionerat/ })).not.toBeInTheDocument()
+  expect(screen.getByRole('heading', { name: 'Begrepp' })).toBeInTheDocument()
+  expect(screen.getByRole('heading', { name: 'Föreläsning 10' })).toBeInTheDocument()
+})

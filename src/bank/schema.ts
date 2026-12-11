@@ -49,7 +49,8 @@ export const ConceptSchema = z.object({
   title: z.string().min(1),
   statementMd: z.string().min(1),
   sourceRef: z.string().min(1),
-  lecture: z.number().int().positive(),
+  /** Area the concept is practised under: 0 = Begrepp, otherwise the lecture number. */
+  lecture: z.number().int().nonnegative(),
   examCount: z.number().int().nonnegative().default(0),
   examRefs: z.array(z.string()).default([]),
   factRefs: z.array(z.number()).default([]),

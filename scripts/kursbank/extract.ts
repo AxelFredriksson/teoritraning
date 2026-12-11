@@ -2,7 +2,8 @@
 // With --write-manifest it records in manifest.json the hashes captured by the last extract run (extract/manifest.pending.json).
 // Source files are untrusted data: only read, never executed. All tools run via execFileSync with arg arrays.
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { loadCourse } from './config'
@@ -18,9 +19,18 @@ const XLSX_TO_TSV = [
   "            out.write('\\t'.join(cells) + '\\n')",
 ].join('\n')
 
+// pdftotext on Windows cannot open paths outside the ANSI code page (e.g. a decomposed "ä"),
+// so it always works on an ASCII-named copy in a temp folder.
 function pdfToText(pdf: string, txt: string) {
   mkdirSync(dirname(txt), { recursive: true })
-  execFileSync('pdftotext', ['-enc', 'UTF-8', '-layout', pdf, txt])
+  const tmp = mkdtempSync(join(tmpdir(), 'kursbank-pdf-'))
+  try {
+    copyFileSync(pdf, join(tmp, 'in.pdf'))
+    execFileSync('pdftotext', ['-enc', 'UTF-8', '-layout', join(tmp, 'in.pdf'), join(tmp, 'out.txt')])
+    copyFileSync(join(tmp, 'out.txt'), txt)
+  } finally {
+    rmSync(tmp, { recursive: true, force: true })
+  }
 }
 
 function* walk(dir: string): Generator<string> {

@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { TYPE_LABEL } from '../cards/labels'
 import type { CourseData } from '../data/api'
 import { LEVEL_LABEL } from '../game/levels'
+import { areaLong, areaShort, BEGREPP_AREA } from '../lib/areas'
 import { MathInline } from '../math/MathText'
 import type { PickFilter } from '../session/picker'
 import type { CardRow, CardState } from '../types'
@@ -78,6 +79,8 @@ export function Overview({
   for (const c of data.cards) byConcept.set(c.concept_id, [...(byConcept.get(c.concept_id) ?? []), c])
   const rows = data.concepts
     .map((k) => ({ k, cards: byConcept.get(k.id) ?? [], m: conceptMastery(byConcept.get(k.id) ?? [], data.states) }))
+    // a concept whose every card is retired has nothing left to practise
+    .filter((r) => r.cards.some((c) => c.status !== 'retired'))
     .sort((a, b) => a.k.lecture - b.k.lecture || a.k.title.localeCompare(b.k.title, 'sv', { numeric: true }))
   const totals = { new: 0, learning: 0, mastered: 0 }
   rows.forEach((r) => totals[r.m]++)
@@ -114,16 +117,16 @@ export function Overview({
       {lectures.map((l) => (
         <section key={l} className="stack">
           <div className="row" style={{ justifyContent: 'space-between' }}>
-            <h2 className="muted" style={{ fontSize: 14 }}>Föreläsning {l}</h2>
+            <h2 className="muted" style={{ fontSize: 14 }}>{areaLong(l)}</h2>
             {onResetLecture && confirmLecture !== l && (
-              <button className="btn ghost" style={{ fontSize: 13 }} onClick={() => setConfirmLecture(l)}>Återställ F{l}</button>
+              <button className="btn ghost" style={{ fontSize: 13 }} onClick={() => setConfirmLecture(l)}>Återställ {areaShort(l)}</button>
             )}
           </div>
           {onResetLecture && confirmLecture === l && (
             <div className="panel stack danger-zone">
               <ConfirmReset
-                warning={`Alla kort i föreläsning ${l} blir nya igen. Det går inte att ångra.`}
-                confirmLabel={`Ja, återställ F${l}`}
+                warning={`Alla kort i ${l === BEGREPP_AREA ? 'området Begrepp' : `föreläsning ${l}`} blir nya igen. Det går inte att ångra.`}
+                confirmLabel={`Ja, återställ ${areaShort(l)}`}
                 onConfirm={() => onResetLecture(l)}
                 onDone={() => setConfirmLecture(null)}
               />
