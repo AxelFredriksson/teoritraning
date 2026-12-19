@@ -1,39 +1,83 @@
-import { getStroke } from 'perfect-freehand'
-
 export type Point = { x: number; y: number; p: number }
-/** `pen` = the points carry real stylus pressure; otherwise pressure is simulated from speed. */
-export type Stroke = { points: Point[]; pen: boolean }
+export type Box = { x0: number; y0: number; x1: number; y1: number }
+/** `pen` = the points carry real stylus pressure. `box` = bounding box of the points (CSS px). */
+export type Stroke = { points: Point[]; pen: boolean; box: Box }
 type XY = { x: number; y: number }
 
-const INK = { size: 4.2, thinning: 0.55, smoothing: 0.55, streamline: 0.35 }
+/** Line width in CSS px at full pressure. */
+export const BASE_WIDTH = 3
 
-/** The filled outline polygon of a stroke (variable width, smoothed). `last` = the stroke is finished. */
-export function outline(s: Stroke, last = true): number[][] {
-  return getStroke(
-    s.points.map((q) => [q.x, q.y, q.p]),
-    { ...INK, simulatePressure: !s.pen, last },
-  )
+export const widthAt = (p: number) => BASE_WIDTH * (0.4 + 0.6 * p)
+
+export function extendBox(b: Box, q: XY): Box {
+  return { x0: Math.min(b.x0, q.x), y0: Math.min(b.y0, q.y), x1: Math.max(b.x1, q.x), y1: Math.max(b.y1, q.y) }
 }
 
-type PathCtx = Pick<CanvasRenderingContext2D, 'beginPath' | 'moveTo' | 'quadraticCurveTo' | 'closePath'>
+export function makeStroke(points: Point[], pen: boolean): Stroke {
+  let box: Box = { x0: points[0].x, y0: points[0].y, x1: points[0].x, y1: points[0].y }
+  for (let i = 1; i < points.length; i++) box = extendBox(box, points[i])
+  return { points, pen, box }
+}
 
-/** Traces a closed polygon with quadratic curves through the edge midpoints, so it has no corners. */
-export function tracePath(ctx: PathCtx, pts: number[][]) {
+export const padBox = (b: Box, r: number): Box => ({ x0: b.x0 - r, y0: b.y0 - r, x1: b.x1 + r, y1: b.y1 + r })
+export const unionBox = (a: Box | null, b: Box): Box =>
+  a ? { x0: Math.min(a.x0, b.x0), y0: Math.min(a.y0, b.y0), x1: Math.max(a.x1, b.x1), y1: Math.max(a.y1, b.y1) } : b
+export const boxesTouch = (a: Box, b: Box) => a.x0 <= b.x1 && b.x0 <= a.x1 && a.y0 <= b.y1 && b.y0 <= a.y1
+
+export type InkCtx = Pick<CanvasRenderingContext2D, 'beginPath' | 'moveTo' | 'lineTo' | 'quadraticCurveTo' | 'stroke'> & {
+  lineWidth: number
+  lineCap: CanvasLineCap
+}
+
+const mid = (a: XY, b: XY): XY => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 })
+
+/**
+ * Draws the pieces of `s` that became possible since `from` points had been drawn: a dot for the
+ * first point, then for each point k a curve from mid(k-2,k-1) to mid(k-1,k) through point k-1.
+ * Returns the new number of drawn points.
+ */
+export function drawPieces(ctx: InkCtx, s: Stroke, from: number): number {
+  const pts = s.points
+  ctx.lineCap = 'round'
+  if (from === 0 && pts.length) {
+    const q = pts[0]
+    ctx.lineWidth = widthAt(q.p)
+    ctx.beginPath()
+    ctx.moveTo(q.x, q.y)
+    ctx.lineTo(q.x, q.y)
+    ctx.stroke()
+  }
+  for (let k = Math.max(from, 1); k < pts.length; k++) {
+    const a = k >= 2 ? mid(pts[k - 2], pts[k - 1]) : pts[0]
+    const c = pts[k - 1]
+    const b = mid(c, pts[k])
+    ctx.lineWidth = widthAt(c.p)
+    ctx.beginPath()
+    ctx.moveTo(a.x, a.y)
+    ctx.quadraticCurveTo(c.x, c.y, b.x, b.y)
+    ctx.stroke()
+  }
+  return pts.length
+}
+
+/** The last piece: a straight line from the last midpoint to the stroke's real end. */
+export function drawTail(ctx: InkCtx, s: Stroke) {
+  const pts = s.points
   const n = pts.length
-  if (n < 3) return
-  const mid = (i: number) => {
-    const [x0, y0] = pts[i % n]
-    const [x1, y1] = pts[(i + 1) % n]
-    return [(x0 + x1) / 2, (y0 + y1) / 2]
-  }
+  if (n < 2) return
+  const a = mid(pts[n - 2], pts[n - 1])
+  const b = pts[n - 1]
+  ctx.lineCap = 'round'
+  ctx.lineWidth = widthAt(b.p)
   ctx.beginPath()
-  const [sx, sy] = mid(n - 1)
-  ctx.moveTo(sx, sy)
-  for (let i = 0; i < n; i++) {
-    const [mx, my] = mid(i)
-    ctx.quadraticCurveTo(pts[i][0], pts[i][1], mx, my)
-  }
-  ctx.closePath()
+  ctx.moveTo(a.x, a.y)
+  ctx.lineTo(b.x, b.y)
+  ctx.stroke()
+}
+
+export function drawStroke(ctx: InkCtx, s: Stroke) {
+  drawPieces(ctx, s, 0)
+  drawTail(ctx, s)
 }
 
 function distToSeg(q: XY, a: XY, b: XY): number {
@@ -57,12 +101,19 @@ function segDist(p1: XY, p2: XY, a: XY, b: XY): number {
 
 /**
  * Erases everything within `r` of the eraser path a→b. Strokes are cut where the eraser passes,
- * so only the touched part disappears. Returns null when nothing was touched.
+ * so only the touched part disappears. Strokes whose box is out of reach are skipped without
+ * reading their points. Returns null when nothing was touched; otherwise the new strokes and
+ * `dirty`, the union of the touched strokes' old boxes.
  */
-export function erase(strokes: Stroke[], a: XY, b: XY, r: number): Stroke[] | null {
-  let changed = false
+export function erase(strokes: Stroke[], a: XY, b: XY, r: number): { strokes: Stroke[]; dirty: Box } | null {
+  const reach = padBox({ x0: Math.min(a.x, b.x), y0: Math.min(a.y, b.y), x1: Math.max(a.x, b.x), y1: Math.max(a.y, b.y) }, r)
+  let dirty: Box | null = null
   const out: Stroke[] = []
   for (const s of strokes) {
+    if (!boxesTouch(s.box, reach)) {
+      out.push(s)
+      continue
+    }
     const pts = s.points
     const runs: Point[][] = []
     let run: Point[] = []
@@ -87,9 +138,9 @@ export function erase(strokes: Stroke[], a: XY, b: XY, r: number): Stroke[] | nu
       out.push(s)
       continue
     }
-    changed = true
+    dirty = unionBox(dirty, s.box)
     // a lone point left over from a cut would show up as a speck
-    for (const part of runs) if (part.length > 1) out.push({ ...s, points: part })
+    for (const part of runs) if (part.length > 1) out.push(makeStroke(part, s.pen))
   }
-  return changed ? out : null
+  return dirty ? { strokes: out, dirty } : null
 }
