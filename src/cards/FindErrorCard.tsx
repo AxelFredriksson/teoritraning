@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { gradeErrorMessage } from '../data/api'
 import { MathText } from '../math/MathText'
 import type { CardRow, GradeResult, Verdict } from '../types'
 
@@ -35,8 +36,8 @@ export function FindErrorCard({
       const verdict: Verdict = r.verdict === 'incorrect' ? 'partial' : r.verdict
       setDone({ verdict, feedback: r.feedback })
       onAnswer(verdict, 'ai')
-    } catch {
-      setDone({ verdict: 'correct', feedback: 'Rätt steg. Förklaringen kunde inte rättas just nu.' })
+    } catch (e) {
+      setDone({ verdict: 'correct', feedback: `Rätt steg. ${gradeErrorMessage(e, 'Förklaringen kunde inte rättas just nu.')}` })
       onAnswer('correct', 'mc')
     } finally {
       setBusy(false)

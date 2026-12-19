@@ -1,4 +1,5 @@
 import { useRef, useState } from 'react'
+import { gradeErrorMessage } from '../data/api'
 import { Canvas, type CanvasHandle } from '../handwriting/Canvas'
 import { exportImage } from '../handwriting/exportImage'
 import { MathInline, MathText } from '../math/MathText'
@@ -6,7 +7,7 @@ import type { CardRow, GradeResult, Verdict } from '../types'
 import { checkNumeric, formatNumber, parseNumber } from './numeric'
 import { SelfGrade } from './SelfGrade'
 
-type Help = { name: 'idle' } | { name: 'busy' } | { name: 'done'; result: GradeResult } | { name: 'failed' }
+type Help = { name: 'idle' } | { name: 'busy' } | { name: 'done'; result: GradeResult } | { name: 'failed'; message: string }
 
 export function CalcCard({
   card,
@@ -47,8 +48,8 @@ export function CalcCard({
       const imageBase64 = await (exportDrawing ?? exportImage)(c)
       const result = await gradeOpen(card.id, { imageBase64, mode: 'find_calc_error' })
       setHelp({ name: 'done', result })
-    } catch {
-      setHelp({ name: 'failed' })
+    } catch (e) {
+      setHelp({ name: 'failed', message: gradeErrorMessage(e, 'Felsökningen är inte tillgänglig just nu.') })
     }
   }
 
@@ -73,7 +74,7 @@ export function CalcCard({
             {help.name === 'busy' ? 'Letar…' : 'Hitta mitt fel'}
           </button>
         )}
-        {help.name === 'failed' && <p className="muted" role="status">Felsökningen är inte tillgänglig just nu.</p>}
+        {help.name === 'failed' && <p className="muted" role="status">{help.message}</p>}
         {help.name === 'done' && (
           <div className="feedback muted">
             <MathText md={help.result.feedback} />

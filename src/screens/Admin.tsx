@@ -73,6 +73,19 @@ function FlaggedItem({ card, api, onDone }: { card: FlaggedCard; api: AdminApi; 
   )
 }
 
+/** Admin-editable grading limits; defaults mirror supabase/functions/_shared/limits.ts. */
+const LIMIT_FIELDS = [
+  { key: 'limit_per_hour', label: 'Rättningar per timme', fallback: 60 },
+  { key: 'limit_per_day', label: 'Rättningar per dygn', fallback: 300 },
+  { key: 'limit_images_per_day', label: 'Handskrift per dygn', fallback: 80 },
+] as const
+
+function limitValue(settings: Record<string, unknown> | null, key: (typeof LIMIT_FIELDS)[number]['key']): number {
+  const field = LIMIT_FIELDS.find((f) => f.key === key)!
+  const v = Number(settings?.[key])
+  return Number.isInteger(v) && v > 0 ? v : field.fallback
+}
+
 export function Admin({ api, onBack }: { api: AdminApi; onBack: () => void }) {
   const [flagged, setFlagged] = useState<FlaggedCard[] | null>(null)
   const [settings, setSettings] = useState<Record<string, unknown> | null>(null)
@@ -111,7 +124,10 @@ export function Admin({ api, onBack }: { api: AdminApi; onBack: () => void }) {
         <h2>Kostnad</h2>
         <div className="panel stack">
           <span className="mono" style={{ fontSize: 24 }}>{spent.toFixed(2)} kr <span className="muted">av {MONTHLY_CAP_SEK} kr denna månad</span></span>
-          <span className="muted">Idag: {today.length} rättningar (max 300), varav {today.filter((r) => r.kind === 'image').length} handskrift (max 40)</span>
+          <span className="muted">
+            Idag: {today.length} rättningar (max {limitValue(settings, 'limit_per_day')} per dygn), varav {today.filter((r) => r.kind === 'image').length} handskrift (max{' '}
+            {limitValue(settings, 'limit_images_per_day')})
+          </span>
         </div>
       </section>
 
@@ -131,6 +147,30 @@ export function Admin({ api, onBack }: { api: AdminApi; onBack: () => void }) {
               <div key={k} className="stack" style={{ gap: 4 }}>
                 <label htmlFor={k}>{k === 'claude_text_model' ? 'Claude, fritext' : k === 'claude_image_model' ? 'Claude, handskrift' : 'Gemini-modell'}</label>
                 <input id={k} defaultValue={(settings[k] as string | null) ?? ''} onBlur={(e) => set(k, e.target.value.trim() || null)} />
+              </div>
+            ))}
+            <h3>Gränser</h3>
+            <p className="muted">Räknas över de senaste 60 minuterna respektive 24 timmarna.</p>
+            {LIMIT_FIELDS.map((f) => (
+              <div key={f.key} className="stack" style={{ gap: 4 }}>
+                <label htmlFor={f.key}>{f.label}</label>
+                <input
+                  id={f.key}
+                  type="number"
+                  min={1}
+                  step={1}
+                  inputMode="numeric"
+                  defaultValue={limitValue(settings, f.key)}
+                  onBlur={(e) => {
+                    const n = Number(e.target.value)
+                    if (!Number.isInteger(n) || n < 1) {
+                      e.target.value = String(limitValue(settings, f.key))
+                      setError('Gränsen måste vara ett heltal större än 0.')
+                      return
+                    }
+                    if (n !== limitValue(settings, f.key)) set(f.key, n)
+                  }}
+                />
               </div>
             ))}
           </div>

@@ -59,3 +59,27 @@ test('flagged calc card shows facit and solution steps', async () => {
   expect(screen.getByText(/Räkna ut ränta/)).toBeInTheDocument()
   expect(screen.getByText(/Dela med kapital/)).toBeInTheDocument()
 })
+
+test('limit fields show stored values and save a new integer', async () => {
+  const api = fakeAdmin({ getSettings: vi.fn(async () => ({ provider: 'claude', limit_images_per_day: 80 })) })
+  render(<Admin api={api} onBack={() => {}} />)
+  const images = await screen.findByLabelText('Handskrift per dygn')
+  expect(images).toHaveValue(80)
+  expect(screen.getByLabelText('Rättningar per timme')).toHaveValue(60)
+  await userEvent.clear(images)
+  await userEvent.type(images, '120')
+  await userEvent.tab()
+  expect(api.setSetting).toHaveBeenCalledWith('limit_images_per_day', 120)
+})
+
+test('an invalid limit is not saved', async () => {
+  const api = fakeAdmin()
+  render(<Admin api={api} onBack={() => {}} />)
+  const day = await screen.findByLabelText('Rättningar per dygn')
+  await userEvent.clear(day)
+  await userEvent.type(day, '0')
+  await userEvent.tab()
+  expect(api.setSetting).not.toHaveBeenCalled()
+  expect(screen.getByRole('alert')).toHaveTextContent(/heltal/)
+  expect(day).toHaveValue(300)
+})

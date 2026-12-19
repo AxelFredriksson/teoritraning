@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import { checkLimits, LIMITS } from '../../supabase/functions/_shared/limits'
+import { checkLimits, LIMITS, resolveLimits } from '../../supabase/functions/_shared/limits'
 import { buildGradingPrompt } from '../../supabase/functions/_shared/prompt'
 import { parseVerdict } from '../../supabase/functions/_shared/verdict'
 import { estimateCostSek } from '../../supabase/functions/_shared/cost'
@@ -18,8 +18,20 @@ test('checkLimits blocks 301st in day', () => {
   expect(checkLimits({ hour: 0, day: 300, imageDay: 0 }, 'text', { chars: 10 })).toEqual({ ok: false, reason: 'day' })
 })
 
-test('checkLimits blocks 41st image in day', () => {
-  expect(checkLimits({ ...zero, imageDay: 40 }, 'image', { bytes: 1000 })).toEqual({ ok: false, reason: 'image_day' })
+test('checkLimits blocks 81st image in day by default', () => {
+  expect(checkLimits({ ...zero, imageDay: 79 }, 'image', { bytes: 1000 })).toEqual({ ok: true })
+  expect(checkLimits({ ...zero, imageDay: 80 }, 'image', { bytes: 1000 })).toEqual({ ok: false, reason: 'image_day' })
+})
+
+test('resolveLimits reads admin settings and falls back per key', () => {
+  const l = resolveLimits({ limit_per_hour: 10, limit_per_day: '500', limit_images_per_day: 0 })
+  expect(l).toMatchObject({ perHour: 10, perDay: 500, imagesPerDay: LIMITS.imagesPerDay, imageBytes: LIMITS.imageBytes })
+  expect(resolveLimits({ limit_per_hour: 2.5, limit_per_day: null })).toMatchObject({ perHour: 60, perDay: 300 })
+})
+
+test('checkLimits uses the limits it is given', () => {
+  const l = resolveLimits({ limit_images_per_day: 5 })
+  expect(checkLimits({ ...zero, imageDay: 5 }, 'image', { bytes: 1000 }, l)).toEqual({ ok: false, reason: 'image_day' })
 })
 
 test('checkLimits blocks 4001 chars', () => {

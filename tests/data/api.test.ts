@@ -1,5 +1,5 @@
 import { beforeEach, expect, test, vi } from 'vitest'
-import { createApi } from '../../src/data/api'
+import { createApi, GradeLimitError, gradeErrorMessage } from '../../src/data/api'
 
 type Res = { data?: unknown; error: { message: string } | null }
 
@@ -93,6 +93,25 @@ test('gradeOpen passes a timeout to invoke', async () => {
   const { client } = fakeClient({ invoke })
   await createApi(client as never).gradeOpen('c1', { text: 'x' })
   expect(invoke).toHaveBeenCalledWith('grade', expect.objectContaining({ timeout: 30000 }))
+})
+
+test('gradeOpen turns a 429 into a GradeLimitError with the reason', async () => {
+  const context = new Response(JSON.stringify({ error: 'image_day' }), { status: 429 })
+  const invoke = vi.fn(async () => ({ data: null, error: Object.assign(new Error('non-2xx'), { context }) }))
+  const { client } = fakeClient({ invoke })
+  const err = await createApi(client as never).gradeOpen('c1', { imageBase64: 'x' }).catch((e) => e)
+  expect(err).toBeInstanceOf(GradeLimitError)
+  expect(err.reason).toBe('image_day')
+  expect(gradeErrorMessage(err, 'x')).toMatch(/handskrift/)
+})
+
+test('gradeOpen passes other errors through and gradeErrorMessage falls back', async () => {
+  const context = new Response(JSON.stringify({ error: 'provider error' }), { status: 502 })
+  const original = Object.assign(new Error('non-2xx'), { context })
+  const { client } = fakeClient({ invoke: async () => ({ data: null, error: original }) })
+  const err = await createApi(client as never).gradeOpen('c1', { text: 'x' }).catch((e) => e)
+  expect(err).toBe(original)
+  expect(gradeErrorMessage(err, 'fallback')).toBe('fallback')
 })
 
 test('a review queued during a failing flush is kept', async () => {

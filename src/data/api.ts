@@ -45,6 +45,41 @@ function writePending(list: ReviewWrite[]) {
 
 export const GRADE_TIMEOUT_MS = 30_000
 
+export type LimitReason = 'hour' | 'day' | 'image_day' | 'too_large'
+
+/** The grade function refused because a usage limit was reached (HTTP 429). */
+export class GradeLimitError extends Error {
+  readonly reason: LimitReason
+  constructor(reason: LimitReason) {
+    super(`grading limit: ${reason}`)
+    this.reason = reason
+    this.name = 'GradeLimitError'
+  }
+}
+
+const LIMIT_MESSAGES: Record<LimitReason, string> = {
+  hour: 'Timgränsen för AI-rättning är nådd. Försök igen om en stund.',
+  day: 'Dygnsgränsen för AI-rättning är nådd.',
+  image_day: 'Dygnsgränsen för rättning av handskrift är nådd. Du kan fortfarande skriva svaret som text.',
+  too_large: 'Svaret är för stort för att rättas.',
+}
+
+/** A message for the user explaining why grading failed, or the fallback if it was not a limit. */
+export function gradeErrorMessage(e: unknown, fallback: string): string {
+  return e instanceof GradeLimitError ? LIMIT_MESSAGES[e.reason] : fallback
+}
+
+async function limitReason(error: unknown): Promise<LimitReason | null> {
+  const res = (error as { context?: Response } | null)?.context
+  if (!res || typeof res.status !== 'number' || res.status !== 429) return null
+  try {
+    const body = await res.json()
+    return body?.error in LIMIT_MESSAGES ? (body.error as LimitReason) : null
+  } catch {
+    return null
+  }
+}
+
 let flushing: Promise<number> | null = null
 
 export function createApi(client: Supa) {
@@ -171,7 +206,10 @@ export function createApi(client: Supa) {
         body: { card_id: cardId, text: input.text, image_base64: input.imageBase64, mode: input.mode },
         timeout: GRADE_TIMEOUT_MS,
       })
-      if (error) throw error
+      if (error) {
+        const reason = await limitReason(error)
+        throw reason ? new GradeLimitError(reason) : error
+      }
       return data as GradeResult
     },
   }

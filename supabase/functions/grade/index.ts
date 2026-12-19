@@ -3,7 +3,7 @@ import Anthropic from 'npm:@anthropic-ai/sdk'
 import { GoogleGenAI } from 'npm:@google/genai'
 import { createClient } from 'npm:@supabase/supabase-js@2'
 import { estimateCostSek } from '../_shared/cost.ts'
-import { checkLimits, LIMITS } from '../_shared/limits.ts'
+import { checkLimits, resolveLimits } from '../_shared/limits.ts'
 import { buildGradingPrompt, type GradableCard } from '../_shared/prompt.ts'
 import { parseVerdict, VERDICT_JSON_SCHEMA, type GradeResult } from '../_shared/verdict.ts'
 
@@ -86,43 +86,47 @@ Deno.serve(async (req) => {
   if (!body.card_id || (!body.text && !body.image_base64)) return json(req, 400, { error: 'missing fields' })
   const kind = body.image_base64 ? 'image' : 'text'
 
-  // 2. limits: size here, counts atomically in the database (reserves a log row)
+  // 2. settings: provider, model and the admin-editable limits
+  const { data: rows } = await admin.from('settings').select('key, value')
+  const settings: Record<string, unknown> = Object.fromEntries((rows ?? []).map((r) => [r.key, r.value]))
+  const limits = resolveLimits(settings)
+
+  // 3. limits: size here, counts atomically in the database (reserves a log row)
   const size = checkLimits({ hour: 0, day: 0, imageDay: 0 }, kind, {
     chars: body.text?.length,
     bytes: body.image_base64 ? Math.floor((body.image_base64.length * 3) / 4) : undefined,
-  })
+  }, limits)
   if (!size.ok) return json(req, 429, { error: size.reason })
   const { data: reservation, error: resErr } = await admin.rpc('reserve_grading', {
     p_user: user.id,
     p_kind: kind,
-    p_hour_max: LIMITS.perHour,
-    p_day_max: LIMITS.perDay,
-    p_image_max: LIMITS.imagesPerDay,
+    p_hour_max: limits.perHour,
+    p_day_max: limits.perDay,
+    p_image_max: limits.imagesPerDay,
   })
   if (resErr || !reservation) return json(req, 502, { error: 'reservation failed' })
   if (reservation.reason) return json(req, 429, { error: reservation.reason })
   const logId: number = reservation.id
   const finish = (fields: Record<string, unknown>) => admin.from('grading_log').update(fields).eq('id', logId)
 
-  // 3. card from the database, never from the client
+  // 4. card from the database, never from the client
   const { data: card } = await admin.from('cards').select('prompt_md, reference_answer_md, rubric_md, steps').eq('id', body.card_id).maybeSingle()
   if (!card) {
     await finish({ provider: 'none', model: 'none' })
     return json(req, 404, { error: 'card' })
   }
 
-  // 4. settings
-  const { data: rows } = await admin.from('settings').select('key, value')
-  const settings = Object.fromEntries((rows ?? []).map((r) => [r.key, r.value]))
+  // 5. provider and model
   const provider = settings.provider === 'gemini' ? 'gemini' : 'claude'
-  const model: string | null =
+  const model = (
     provider === 'gemini' ? settings.gemini_model : kind === 'image' ? settings.claude_image_model : settings.claude_text_model
+  ) as string | null
   if (!model) {
     await finish({ provider, model: 'none' })
     return json(req, 502, { error: 'no model configured' })
   }
 
-  // 5. grade
+  // 6. grade
   const { system, userText } = buildGradingPrompt(card as GradableCard, {
     text: body.text,
     hasImage: kind === 'image',

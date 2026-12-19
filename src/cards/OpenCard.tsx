@@ -1,4 +1,5 @@
 import { useRef, useState } from 'react'
+import { gradeErrorMessage } from '../data/api'
 import { Canvas, type CanvasHandle } from '../handwriting/Canvas'
 import { exportImage } from '../handwriting/exportImage'
 import { MathInline, MathText } from '../math/MathText'
@@ -45,8 +46,8 @@ export function OpenCard({
       const result = await gradeOpen(card.id, input)
       setPhase({ name: 'graded', result })
       onAnswer(result.verdict, 'ai', result)
-    } catch {
-      setPhase({ name: 'self', note: 'Rättning ej tillgänglig – bedöm själv.' })
+    } catch (e) {
+      setPhase({ name: 'self', note: `${gradeErrorMessage(e, 'Rättning ej tillgänglig.')} Bedöm själv.` })
     }
   }
 
