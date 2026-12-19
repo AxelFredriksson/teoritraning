@@ -105,7 +105,7 @@ The app shows the types as Innehåll, Villkor, Igenkänning, Hitta felet, Räkna
 
 For an exam-heavy concept, aim for one `content` card, plus a `recognition` or `calc` card for each distinct way the exams use it, plus a `reasoning` card if the exams discuss it.
 
-`mc` choices: make the distractors plausible mistakes a student would make, never jokes. Each choice is self-contained. `referenceAnswerMd` explains why each choice is right or wrong.
+`mc` choices: make the distractors plausible mistakes a student would make, never jokes. Each choice is self-contained. `referenceAnswerMd` explains why each choice is right or wrong. The app shuffles the choices, so never refer to a choice by its position, letter or number ("alternativ 2", "(e)", "första alternativet", "1–3"): name it by its content instead, in `referenceAnswerMd` and in other choices.
 
 `rubricMd` (for open, reasoning, calc and find_error cards): list what a full answer must contain, as points, plus common mistakes. For calc cards the AI uses it to find the error in Axel's handwritten work, so describe the method and the typical slips.
 

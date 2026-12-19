@@ -22,7 +22,7 @@ Do not edit any file. Return only the JSON described at the end.
 2. **Only inlasning.** If the card is supported only by `inlasning/`, or its `sourceRef` points there → **FLAG** with "endast hjälpmaterial (inlasning)", even if the content looks right.
 3. **Check the content against the trusted source:**
    - `promptMd`, `referenceAnswerMd` and `statementMd` state nothing the source does not support: no invented facts, formulas or conventions.
-   - `mc`: every index in `correct` is truly correct, and every other choice is truly wrong. A choice that is "partly right" or depends on interpretation → FLAG.
+   - `mc`: every index in `correct` is truly correct, and every other choice is truly wrong. A choice that is "partly right" or depends on interpretation → FLAG. A `referenceAnswerMd` or choice that points to a choice by position, letter or number → FLAG (choices are shuffled).
    - `conditions`: the listed assumptions match the source, and none is missing or extra.
    - `recognition` / context cards: the situation comes from the cited exam task or lecture example. It must not be invented, and it must not be changed in a way that alters the answer.
    - `reasoning` / `open`: `referenceAnswerMd` agrees with the exam solution or the lecture, and `rubricMd` gives credit for the right points and lists real mistakes.
