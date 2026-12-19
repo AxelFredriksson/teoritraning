@@ -26,7 +26,7 @@ beforeEach(() => {
     if (!ctx) {
       const fn = () => vi.fn()
       ctx = {
-        setTransform: fn(), clearRect: fn(), drawImage: fn(), beginPath: fn(), moveTo: fn(), lineTo: fn(), quadraticCurveTo: fn(),
+        setTransform: fn(), clearRect: fn(), drawImage: fn(), beginPath: fn(), moveTo: fn(), lineTo: fn(),
         stroke: fn(), arc: fn(), save: fn(), restore: fn(), rect: fn(), clip: fn(),
         lineWidth: 1, lineCap: 'butt', strokeStyle: '#000',
       } as unknown as FakeCtx
@@ -125,7 +125,7 @@ test('pen moves never clear or repaint the ink canvas', () => {
   flushFrames()
   expect(ctx.clearRect.mock.calls.length).toBe(clears)
   expect(ctx.drawImage.mock.calls.length).toBe(images)
-  expect(ctx.quadraticCurveTo.mock.calls.length).toBeGreaterThanOrEqual(18)
+  expect(ctx.stroke.mock.calls.length).toBeGreaterThanOrEqual(18)
 })
 
 test('erasing only clears the region around touched strokes', async () => {
@@ -147,9 +147,9 @@ test('export finishes a pending frame first', () => {
   fireEvent.pointerDown(canvas, { clientX: 10, clientY: 10, pointerId: 1, pointerType: 'pen' })
   fireEvent.pointerMove(canvas, { clientX: 20, clientY: 10, pointerId: 1, pointerType: 'pen' })
   fireEvent.pointerMove(canvas, { clientX: 30, clientY: 12, pointerId: 1, pointerType: 'pen' })
-  ctx.quadraticCurveTo.mockClear()
+  ctx.stroke.mockClear()
   ref.current!.canvas()
-  expect(ctx.quadraticCurveTo).toHaveBeenCalled()
+  expect(ctx.stroke).toHaveBeenCalled()
 })
 
 test('clear can be undone', async () => {
@@ -192,12 +192,12 @@ test('a resize that keeps the size does not repaint the ink', () => {
   flushFrames()
   const ctx = inkCtx()
   ctx.clearRect.mockClear()
-  ctx.quadraticCurveTo.mockClear()
+  ctx.stroke.mockClear()
   act(() => {
     fireEvent(window, new Event('resize'))
   })
   expect(ctx.clearRect).not.toHaveBeenCalled()
-  expect(ctx.quadraticCurveTo).not.toHaveBeenCalled()
+  expect(ctx.stroke).not.toHaveBeenCalled()
 })
 
 test('the height ignores the visual viewport (zoom, keyboard, collapsing toolbar)', () => {
@@ -246,4 +246,18 @@ test('the erase repaint region is snapped to whole device pixels', async () => {
   flushFrames()
   const args = ctx.clearRect.mock.calls.at(-1)! as number[]
   expect(args.every((v) => Number.isInteger(v))).toBe(true)
+})
+
+test('erasing next to a curve that swings out repaints that curve too', async () => {
+  const { drag } = setup()
+  // a fast turn: the spline swings out to the right of x = 60
+  drag([[0, 10], [60, 10], [60, 40], [0, 42]])
+  drag([[71.5, 25], [73, 25]])
+  flushFrames()
+  await userEvent.click(screen.getByRole('button', { name: 'Sudd' }))
+  const ctx = inkCtx()
+  ctx.stroke.mockClear()
+  drag([[74, 25]]) // removes only the short stroke; its repaint region reaches the curve's bulge
+  flushFrames()
+  expect(ctx.stroke).toHaveBeenCalled()
 })

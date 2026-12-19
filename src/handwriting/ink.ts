@@ -13,9 +13,15 @@ export function extendBox(b: Box, q: XY): Box {
   return { x0: Math.min(b.x0, q.x), y0: Math.min(b.y0, q.y), x1: Math.max(b.x1, q.x), y1: Math.max(b.y1, q.y) }
 }
 
+/** The box holds the drawn curve, not only the points: the spline can swing a few px past them. */
 export function makeStroke(points: Point[], pen: boolean): Stroke {
   let box: Box = { x0: points[0].x, y0: points[0].y, x1: points[0].x, y1: points[0].y }
   for (let i = 1; i < points.length; i++) box = extendBox(box, points[i])
+  for (let i = 0; i + 1 < points.length; i++) {
+    const c = spanControls(...spanAt(points, i))
+    // a Bézier curve stays inside the hull of its control points
+    if (c) box = extendBox(extendBox(box, c.b1), c.b2)
+  }
   return { points, pen, box }
 }
 
@@ -24,17 +30,93 @@ export const unionBox = (a: Box | null, b: Box): Box =>
   a ? { x0: Math.min(a.x0, b.x0), y0: Math.min(a.y0, b.y0), x1: Math.max(a.x1, b.x1), y1: Math.max(a.y1, b.y1) } : b
 export const boxesTouch = (a: Box, b: Box) => a.x0 <= b.x1 && b.x0 <= a.x1 && a.y0 <= b.y1 && b.y0 <= a.y1
 
-export type InkCtx = Pick<CanvasRenderingContext2D, 'beginPath' | 'moveTo' | 'lineTo' | 'quadraticCurveTo' | 'stroke'> & {
+export type InkCtx = Pick<CanvasRenderingContext2D, 'beginPath' | 'moveTo' | 'lineTo' | 'stroke'> & {
   lineWidth: number
   lineCap: CanvasLineCap
 }
 
-const mid = (a: XY, b: XY): XY => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 })
+/** Longest straight sub-segment, CSS px. Short enough that a curve looks round. */
+const STEP = 2
+
+const dist = (a: XY, b: XY) => Math.hypot(b.x - a.x, b.y - a.y)
+/** The point mirrored through `c`: a phantom neighbour for the ends of a stroke. */
+const mirror = (c: XY, a: XY): XY => ({ x: 2 * c.x - a.x, y: 2 * c.y - a.y })
 
 /**
- * Draws the pieces of `s` that became possible since `from` points had been drawn: a dot for the
- * first point, then for each point k a curve from mid(k-2,k-1) to mid(k-1,k) through point k-1.
- * Returns the new number of drawn points.
+ * Draws the curve from p1 to p2 of a centripetal Catmull-Rom spline through p0..p3, as short
+ * straight sub-segments whose width moves smoothly from p1's pressure to p2's. iPadOS Safari
+ * delivers about one sample per frame, so fast writing leaves 20-30 px between samples; the
+ * spline goes through every sample and the width never jumps at a sample.
+ */
+/** The four points that shape the span from pts[i] to pts[i+1], with phantoms past the ends. */
+function spanAt(pts: Point[], i: number): [XY, Point, Point, XY] {
+  const a = pts[i]
+  const b = pts[i + 1]
+  return [i >= 1 ? pts[i - 1] : mirror(a, b), a, b, i + 2 < pts.length ? pts[i + 2] : mirror(b, a)]
+}
+
+/** The span p1→p2 of a centripetal Catmull-Rom spline through p0..p3 as Bézier controls b1, b2. */
+function spanControls(p0: XY, p1: XY, p2: XY, p3: XY): { b1: XY; b2: XY } | null {
+  const d2 = Math.sqrt(dist(p1, p2))
+  if (d2 === 0) return null
+  const d1 = Math.sqrt(dist(p0, p1))
+  const d3 = Math.sqrt(dist(p2, p3))
+  const b1 =
+    d1 === 0
+      ? p1
+      : {
+          x: (d1 * d1 * p2.x - d2 * d2 * p0.x + (2 * d1 * d1 + 3 * d1 * d2 + d2 * d2) * p1.x) / (3 * d1 * (d1 + d2)),
+          y: (d1 * d1 * p2.y - d2 * d2 * p0.y + (2 * d1 * d1 + 3 * d1 * d2 + d2 * d2) * p1.y) / (3 * d1 * (d1 + d2)),
+        }
+  const b2 =
+    d3 === 0
+      ? p2
+      : {
+          x: (d3 * d3 * p1.x - d2 * d2 * p3.x + (2 * d3 * d3 + 3 * d3 * d2 + d2 * d2) * p2.x) / (3 * d3 * (d3 + d2)),
+          y: (d3 * d3 * p1.y - d2 * d2 * p3.y + (2 * d3 * d3 + 3 * d3 * d2 + d2 * d2) * p2.y) / (3 * d3 * (d3 + d2)),
+        }
+  return { b1, b2 }
+}
+
+/**
+ * Draws the span pts[i]→pts[i+1] as short straight sub-segments whose width moves smoothly from
+ * one sample's pressure to the next. iPadOS Safari delivers about one sample per frame, so fast
+ * writing leaves 20-30 px between samples; the spline goes through every sample and the width
+ * never jumps at a sample.
+ */
+function drawSpan(ctx: InkCtx, pts: Point[], i: number) {
+  const [p0, p1, p2, p3] = spanAt(pts, i)
+  const c = spanControls(p0, p1, p2, p3)
+  if (!c) return
+  const { b1, b2 } = c
+  // the control polygon is never shorter than the curve, so no sub-segment exceeds STEP
+  const n = Math.max(1, Math.ceil((dist(p1, b1) + dist(b1, b2) + dist(b2, p2)) / STEP))
+  const w1 = widthAt(p1.p)
+  const w2 = widthAt(p2.p)
+  let prev: XY = p1
+  for (let i = 1; i <= n; i++) {
+    const t = i / n
+    const u = 1 - t
+    const q =
+      i === n
+        ? p2
+        : {
+            x: u * u * u * p1.x + 3 * u * u * t * b1.x + 3 * u * t * t * b2.x + t * t * t * p2.x,
+            y: u * u * u * p1.y + 3 * u * u * t * b1.y + 3 * u * t * t * b2.y + t * t * t * p2.y,
+          }
+    ctx.lineWidth = w1 + (w2 - w1) * ((i - 0.5) / n)
+    ctx.beginPath()
+    ctx.moveTo(prev.x, prev.y)
+    ctx.lineTo(q.x, q.y)
+    ctx.stroke()
+    prev = q
+  }
+}
+
+/**
+ * Draws the parts of `s` that became possible since `from` points had been drawn: a dot for the
+ * first point, then for each new point k the span from point k-2 to point k-1 (the spline needs
+ * the point after a span to bend it right). Returns the new number of drawn points.
  */
 export function drawPieces(ctx: InkCtx, s: Stroke, from: number): number {
   const pts = s.points
@@ -47,32 +129,16 @@ export function drawPieces(ctx: InkCtx, s: Stroke, from: number): number {
     ctx.lineTo(q.x, q.y)
     ctx.stroke()
   }
-  for (let k = Math.max(from, 1); k < pts.length; k++) {
-    const a = k >= 2 ? mid(pts[k - 2], pts[k - 1]) : pts[0]
-    const c = pts[k - 1]
-    const b = mid(c, pts[k])
-    ctx.lineWidth = widthAt(c.p)
-    ctx.beginPath()
-    ctx.moveTo(a.x, a.y)
-    ctx.quadraticCurveTo(c.x, c.y, b.x, b.y)
-    ctx.stroke()
-  }
+  for (let k = Math.max(from, 2); k < pts.length; k++) drawSpan(ctx, pts, k - 2)
   return pts.length
 }
 
-/** The last piece: a straight line from the last midpoint to the stroke's real end. */
+/** The last span, up to the stroke's real end. */
 export function drawTail(ctx: InkCtx, s: Stroke) {
-  const pts = s.points
-  const n = pts.length
+  const n = s.points.length
   if (n < 2) return
-  const a = mid(pts[n - 2], pts[n - 1])
-  const b = pts[n - 1]
   ctx.lineCap = 'round'
-  ctx.lineWidth = widthAt(b.p)
-  ctx.beginPath()
-  ctx.moveTo(a.x, a.y)
-  ctx.lineTo(b.x, b.y)
-  ctx.stroke()
+  drawSpan(ctx, s.points, n - 2)
 }
 
 export function drawStroke(ctx: InkCtx, s: Stroke) {

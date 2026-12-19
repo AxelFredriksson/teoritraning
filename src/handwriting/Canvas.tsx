@@ -216,7 +216,9 @@ export function Canvas({ ref, onChange }: { ref?: Ref<CanvasHandle>; onChange?: 
     p: e.pointerType === 'pen' ? e.pressure || 0.5 : 0.5,
   })
 
-  /** Pencil delivers ~240 samples/s but the browser only dispatches one event per frame. */
+  /** All samples of the event. Where the browser coalesces (Chromium) this gives every Pencil sample;
+   * iPadOS Safari, measured in handwriting-ml data, delivers about one per frame, so the spline in ink.ts
+   * smooths the gaps. */
   const samples = (e: PointerEvent): PointerEvent[] => {
     const list = e.getCoalescedEvents?.()
     return list && list.length ? list : [e]
@@ -289,7 +291,8 @@ export function Canvas({ ref, onChange }: { ref?: Ref<CanvasHandle>; onChange?: 
       }
       active.current = null
       remember(strokes.current)
-      strokes.current = [...strokes.current, a.stroke]
+      // while drawing the box only follows the points; the stored one also holds the curve's bulges
+      strokes.current = [...strokes.current, makeStroke(a.stroke.points, a.stroke.pen)]
     } else {
       active.current = null
       if (a.before && strokes.current !== a.before) remember(a.before)
