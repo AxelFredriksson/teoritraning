@@ -1,5 +1,5 @@
 import { useEffect, useImperativeHandle, useRef, useState, type Ref } from 'react'
-import { erase, outline, tracePath, type Point, type Stroke } from './ink'
+import { BASE_WIDTH, boxesTouch, drawPieces, drawStroke, drawTail, erase, extendBox, makeStroke, padBox, unionBox, type Box, type Point, type Stroke } from './ink'
 
 export interface CanvasHandle {
   canvas(): HTMLCanvasElement | null
@@ -16,93 +16,118 @@ type Active = {
   touch: boolean
   rect: DOMRect
   stroke?: Stroke // pen gesture
-  ahead?: Point[] // pen gesture: where the browser predicts the pen is going; drawn, never kept
+  drawn: number // pen gesture: points of `stroke` already on the canvas
   before?: Stroke[] // eraser gesture: strokes when it started
   last?: Point // eraser gesture: previous position
 }
 
-const hasRaf = typeof requestAnimationFrame === 'function'
-const raf = (cb: () => void) => (hasRaf ? requestAnimationFrame(cb) : window.setTimeout(cb, 16))
-const cancelRaf = (id: number) => (hasRaf ? cancelAnimationFrame(id) : window.clearTimeout(id))
+// looked up at call time so tests (and browsers without rAF) can substitute them
+const raf = (cb: () => void): number =>
+  typeof requestAnimationFrame === 'function' ? requestAnimationFrame(cb) : window.setTimeout(cb, 16)
+const cancelRaf = (id: number) => (typeof cancelAnimationFrame === 'function' ? cancelAnimationFrame(id) : window.clearTimeout(id))
 
+/**
+ * Handwriting pad. Ink is drawn incrementally (only the new pieces of the current stroke, at most
+ * once per frame) on a low-latency canvas; erasing repaints only the area around the touched
+ * strokes; the eraser ring lives on a separate overlay so it never forces an ink repaint.
+ */
 export function Canvas({ ref, onChange, height = 420 }: { ref?: Ref<CanvasHandle>; onChange?: (hasInk: boolean) => void; height?: number }) {
   const el = useRef<HTMLCanvasElement>(null)
-  const base = useRef<HTMLCanvasElement | null>(null) // finished strokes, rendered once
+  const overlay = useRef<HTMLCanvasElement>(null)
   const strokes = useRef<Stroke[]>([])
   const history = useRef<Stroke[][]>([])
   const active = useRef<Active | null>(null)
+  const dirty = useRef<Box | null>(null) // area to repaint at the next frame after erasing
   const penSeen = useRef(false)
   const frame = useRef(0)
   const [tool, setTool] = useState<Tool>('pen')
 
+  const dpr = () => window.devicePixelRatio || 1
+
+  function inkCtx(): CanvasRenderingContext2D | null {
+    const ctx = (el.current?.getContext('2d', { desynchronized: true }) as CanvasRenderingContext2D | null) ?? null
+    if (ctx) {
+      ctx.setTransform(dpr(), 0, 0, dpr(), 0, 0)
+      ctx.strokeStyle = INK
+    }
+    return ctx
+  }
+
+  function redrawAll() {
+    const c = el.current
+    const ctx = inkCtx()
+    if (!c || !ctx) return
+    ctx.setTransform(1, 0, 0, 1, 0, 0)
+    ctx.clearRect(0, 0, c.width, c.height)
+    ctx.setTransform(dpr(), 0, 0, dpr(), 0, 0)
+    for (const s of strokes.current) drawStroke(ctx, s)
+    const a = active.current
+    if (a?.stroke) a.drawn = drawPieces(ctx, a.stroke, 0)
+  }
+
+  function redrawRegion(box: Box) {
+    const ctx = inkCtx()
+    if (!ctx) return
+    const r = padBox(box, BASE_WIDTH * 2)
+    const w = r.x1 - r.x0
+    const h = r.y1 - r.y0
+    ctx.save()
+    ctx.beginPath()
+    ctx.rect(r.x0, r.y0, w, h)
+    ctx.clip()
+    ctx.clearRect(r.x0, r.y0, w, h)
+    for (const s of strokes.current) if (boxesTouch(padBox(s.box, BASE_WIDTH), r)) drawStroke(ctx, s)
+    ctx.restore()
+  }
+
+  function drawOverlay() {
+    const o = overlay.current
+    const ctx = o?.getContext('2d')
+    if (!o || !ctx) return
+    ctx.setTransform(1, 0, 0, 1, 0, 0)
+    ctx.clearRect(0, 0, o.width, o.height)
+    const a = active.current
+    if (!a?.last) return
+    ctx.setTransform(dpr(), 0, 0, dpr(), 0, 0)
+    ctx.beginPath()
+    ctx.arc(a.last.x, a.last.y, ERASER_R, 0, Math.PI * 2)
+    ctx.lineWidth = 1
+    ctx.strokeStyle = 'rgba(60, 64, 80, 0.45)'
+    ctx.stroke()
+  }
+
+  function onFrame() {
+    frame.current = 0
+    if (dirty.current) {
+      redrawRegion(dirty.current)
+      dirty.current = null
+    }
+    const a = active.current
+    if (a?.stroke) {
+      const ctx = inkCtx()
+      if (ctx) a.drawn = drawPieces(ctx, a.stroke, a.drawn)
+    }
+    drawOverlay()
+  }
+
+  function schedule() {
+    if (!frame.current) frame.current = raf(onFrame)
+  }
+
+  /** Runs a pending frame now, so the bitmap holds everything drawn so far. */
+  function flush() {
+    if (!frame.current) return
+    cancelRaf(frame.current)
+    onFrame()
+  }
+
   useImperativeHandle(ref, () => ({
     canvas: () => {
-      if (frame.current) draw()
+      flush()
       return el.current
     },
     hasInk: () => strokes.current.length > 0,
   }))
-
-  const dpr = () => window.devicePixelRatio || 1
-
-  function paint(ctx: CanvasRenderingContext2D, list: Stroke[], last: boolean) {
-    ctx.setTransform(dpr(), 0, 0, dpr(), 0, 0)
-    ctx.fillStyle = INK
-    for (const s of list) {
-      tracePath(ctx, outline(s, last))
-      ctx.fill()
-    }
-  }
-
-  function renderBase() {
-    const c = el.current
-    if (!c) return
-    const b = (base.current ??= document.createElement('canvas'))
-    if (b.width !== c.width || b.height !== c.height) {
-      b.width = c.width
-      b.height = c.height
-    }
-    const ctx = b.getContext('2d')
-    if (ctx) {
-      ctx.setTransform(1, 0, 0, 1, 0, 0)
-      ctx.clearRect(0, 0, b.width, b.height)
-      paint(ctx, strokes.current, true)
-    }
-    schedule()
-  }
-
-  function draw() {
-    frame.current = 0
-    const c = el.current
-    const ctx = c?.getContext('2d')
-    if (!c || !ctx) return
-    ctx.setTransform(1, 0, 0, 1, 0, 0)
-    ctx.clearRect(0, 0, c.width, c.height)
-    if (base.current) ctx.drawImage(base.current, 0, 0)
-    const a = active.current
-    if (a?.stroke) {
-      const live = a.ahead?.length ? { ...a.stroke, points: [...a.stroke.points, ...a.ahead] } : a.stroke
-      paint(ctx, [live], false)
-    }
-    if (a?.last) {
-      ctx.setTransform(dpr(), 0, 0, dpr(), 0, 0)
-      ctx.beginPath()
-      ctx.arc(a.last.x, a.last.y, ERASER_R, 0, Math.PI * 2)
-      ctx.lineWidth = 1
-      ctx.strokeStyle = 'rgba(60, 64, 80, 0.45)'
-      ctx.stroke()
-    }
-  }
-
-  function schedule() {
-    if (!frame.current) frame.current = raf(draw)
-  }
-
-  /** Draws right away instead of waiting up to a frame for the next animation callback. */
-  function drawNow() {
-    if (frame.current) cancelRaf(frame.current)
-    draw()
-  }
 
   useEffect(() => {
     const c = el.current
@@ -111,10 +136,13 @@ export function Canvas({ ref, onChange, height = 420 }: { ref?: Ref<CanvasHandle
       const r = c.getBoundingClientRect()
       // hidden (display:none, e.g. after answering): keep the bitmap so a later export still works
       if (!r.width || !r.height) return
-      c.width = Math.round(r.width * dpr())
-      c.height = Math.round(r.height * dpr())
-      renderBase()
-      draw()
+      for (const cv of [c, overlay.current]) {
+        if (!cv) continue
+        cv.width = Math.round(r.width * dpr())
+        cv.height = Math.round(r.height * dpr())
+      }
+      redrawAll()
+      drawOverlay()
     }
     resize()
     // iPadOS starts text selection, the magnifier or Scribble on long presses unless touches are cancelled
@@ -133,6 +161,7 @@ export function Canvas({ ref, onChange, height = 420 }: { ref?: Ref<CanvasHandle
       c.removeEventListener('contextmenu', block)
       document.removeEventListener('selectstart', noSelect)
       window.removeEventListener('resize', resize)
+      if (frame.current) cancelRaf(frame.current)
     }
   }, [])
 
@@ -154,21 +183,21 @@ export function Canvas({ ref, onChange, height = 420 }: { ref?: Ref<CanvasHandle
     return list && list.length ? list : [e]
   }
 
-  function eraseTo(a: Active, pt: Point): boolean {
-    const next = erase(strokes.current, a.last ?? pt, pt, ERASER_R)
+  function eraseTo(a: Active, pt: Point) {
+    const res = erase(strokes.current, a.last ?? pt, pt, ERASER_R)
     a.last = pt
-    if (!next) return false
-    strokes.current = next
-    return true
+    if (!res) return
+    strokes.current = res.strokes
+    dirty.current = unionBox(dirty.current, res.dirty)
   }
 
   function cancelActive() {
     const a = active.current
     active.current = null
-    if (a?.before && strokes.current !== a.before) {
-      strokes.current = a.before
-      renderBase()
-    }
+    if (a?.before && strokes.current !== a.before) strokes.current = a.before
+    // a half-drawn stroke or a partial erase is already on the canvas
+    dirty.current = null
+    redrawAll()
     schedule()
   }
 
@@ -183,45 +212,50 @@ export function Canvas({ ref, onChange, height = 420 }: { ref?: Ref<CanvasHandle
     if (active.current) return
     e.preventDefault()
     e.currentTarget.setPointerCapture?.(e.pointerId)
-    const a: Active = { id: e.pointerId, touch: e.pointerType === 'touch', rect: e.currentTarget.getBoundingClientRect() }
+    const a: Active = { id: e.pointerId, touch: e.pointerType === 'touch', rect: e.currentTarget.getBoundingClientRect(), drawn: 0 }
     active.current = a
     const pt = pos(a, e.nativeEvent)
-    if (tool === 'pen') {
-      a.stroke = { points: [pt], pen: isPen }
-      schedule()
-    } else {
+    if (tool === 'pen') a.stroke = makeStroke([pt], isPen)
+    else {
       a.before = strokes.current
-      if (eraseTo(a, pt)) renderBase()
-      else schedule()
+      eraseTo(a, pt)
     }
+    schedule()
   }
 
   function move(e: React.PointerEvent<HTMLCanvasElement>) {
     const a = active.current
     if (!a || e.pointerId !== a.id) return
-    let erased = false
     for (const ev of samples(e.nativeEvent)) {
       const pt = pos(a, ev)
-      if (a.stroke) a.stroke.points.push(pt)
-      else erased = eraseTo(a, pt) || erased
+      if (a.stroke) {
+        const pts = a.stroke.points
+        const last = pts[pts.length - 1]
+        if (last.x === pt.x && last.y === pt.y) continue
+        pts.push(pt)
+        a.stroke.box = extendBox(a.stroke.box, pt)
+      } else eraseTo(a, pt)
     }
-    if (a.stroke) a.ahead = (e.nativeEvent.getPredictedEvents?.() ?? []).map((ev) => pos(a, ev))
-    if (erased) renderBase()
-    drawNow()
+    schedule()
   }
 
   function up(e: React.PointerEvent<HTMLCanvasElement>) {
     const a = active.current
     if (!a || e.pointerId !== a.id) return
-    active.current = null
     if (a.stroke) {
+      const ctx = inkCtx()
+      if (ctx) {
+        a.drawn = drawPieces(ctx, a.stroke, a.drawn)
+        drawTail(ctx, a.stroke)
+      }
+      active.current = null
       remember(strokes.current)
       strokes.current = [...strokes.current, a.stroke]
-      renderBase()
     } else {
+      active.current = null
       if (a.before && strokes.current !== a.before) remember(a.before)
-      schedule()
     }
+    schedule()
     notify()
   }
 
@@ -229,14 +263,16 @@ export function Canvas({ ref, onChange, height = 420 }: { ref?: Ref<CanvasHandle
     const prev = history.current.pop()
     if (!prev) return
     strokes.current = prev
-    renderBase()
+    dirty.current = null
+    redrawAll()
     notify()
   }
   const clear = () => {
     if (!strokes.current.length) return
     remember(strokes.current)
     strokes.current = []
-    renderBase()
+    dirty.current = null
+    redrawAll()
     notify()
   }
 
@@ -252,6 +288,7 @@ export function Canvas({ ref, onChange, height = 420 }: { ref?: Ref<CanvasHandle
         onPointerUp={up}
         onPointerCancel={up}
       />
+      <canvas ref={overlay} className="pen-overlay" aria-hidden="true" />
       <div className="pen-tools">
         <button className="btn" aria-pressed={tool === 'pen'} onClick={() => setTool('pen')}>Penna</button>
         <button className="btn" aria-pressed={tool === 'eraser'} onClick={() => setTool('eraser')}>Sudd</button>

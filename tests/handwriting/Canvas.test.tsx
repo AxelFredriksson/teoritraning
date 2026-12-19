@@ -1,11 +1,57 @@
 import { createEvent, fireEvent, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { expect, test, vi } from 'vitest'
-import { Canvas } from '../../src/handwriting/Canvas'
+import { createRef } from 'react'
+import { afterEach, beforeEach, expect, test, vi } from 'vitest'
+import { Canvas, type CanvasHandle } from '../../src/handwriting/Canvas'
+
+const rect = (width: number, height: number, top = 0) =>
+  ({ width, height, top, left: 0, right: width, bottom: top + height, x: 0, y: top, toJSON: () => ({}) }) as DOMRect
+
+type FakeCtx = Record<string, ReturnType<typeof vi.fn>> & { lineWidth: number; lineCap: string; strokeStyle: string }
+const contexts = new Map<HTMLCanvasElement, FakeCtx>()
+const getContext = vi.fn()
+let frames: FrameRequestCallback[] = []
+const flushFrames = () => {
+  const run = frames
+  frames = []
+  run.forEach((cb) => cb(0))
+}
+
+beforeEach(() => {
+  contexts.clear()
+  frames = []
+  getContext.mockReset()
+  getContext.mockImplementation(function (this: HTMLCanvasElement) {
+    let ctx = contexts.get(this)
+    if (!ctx) {
+      const fn = () => vi.fn()
+      ctx = {
+        setTransform: fn(), clearRect: fn(), drawImage: fn(), beginPath: fn(), moveTo: fn(), lineTo: fn(), quadraticCurveTo: fn(),
+        stroke: fn(), arc: fn(), save: fn(), restore: fn(), rect: fn(), clip: fn(),
+        lineWidth: 1, lineCap: 'butt', strokeStyle: '#000',
+      } as unknown as FakeCtx
+      contexts.set(this, ctx)
+    }
+    return ctx
+  })
+  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(getContext as never)
+  // a laid-out pad has a size; jsdom reports 0×0 unless told otherwise
+  vi.spyOn(HTMLCanvasElement.prototype, 'getBoundingClientRect').mockReturnValue(rect(600, 600))
+  vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => frames.push(cb))
+  vi.stubGlobal('cancelAnimationFrame', () => {})
+})
+
+afterEach(() => {
+  vi.restoreAllMocks()
+  vi.unstubAllGlobals()
+})
+
+const inkCtx = () => contexts.get(screen.getByLabelText('Rityta för handskrivet svar') as HTMLCanvasElement)!
 
 function setup() {
   const onChange = vi.fn()
-  render(<Canvas onChange={onChange} />)
+  const ref = createRef<CanvasHandle>()
+  render(<Canvas ref={ref} onChange={onChange} />)
   const canvas = screen.getByLabelText('Rityta för handskrivet svar')
   const drag = (pts: [number, number][], pointerId = 1, pointerType = 'pen') => {
     const [first, ...rest] = pts
@@ -13,7 +59,7 @@ function setup() {
     for (const [x, y] of rest) fireEvent.pointerMove(canvas, { clientX: x, clientY: y, pointerId, pointerType })
     fireEvent.pointerUp(canvas, { pointerId, pointerType })
   }
-  return { onChange, canvas, drag }
+  return { onChange, canvas, drag, ref }
 }
 
 test('a single tap leaves ink (dots are kept)', () => {
@@ -46,7 +92,7 @@ test('moves from another pointer (a resting palm) do not join the pen stroke', a
   expect(onChange).toHaveBeenLastCalledWith(false)
 })
 
-test('predicted pen points are only drawn ahead, never kept in the stroke', async () => {
+test('predicted pen points are ignored', async () => {
   const { onChange, canvas, drag } = setup()
   fireEvent.pointerDown(canvas, { clientX: 10, clientY: 10, pointerId: 1, pointerType: 'pen' })
   const ev = createEvent.pointerMove(canvas, { clientX: 10, clientY: 10, pointerId: 1, pointerType: 'pen' })
@@ -57,6 +103,53 @@ test('predicted pen points are only drawn ahead, never kept in the stroke', asyn
   await userEvent.click(screen.getByRole('button', { name: 'Sudd' }))
   drag([[10, 10]])
   expect(onChange).toHaveBeenLastCalledWith(false)
+})
+
+test('the ink canvas asks for a desynchronized context', () => {
+  setup()
+  expect(getContext).toHaveBeenCalledWith('2d', { desynchronized: true })
+})
+
+test('pen moves never clear or repaint the ink canvas', () => {
+  const { canvas } = setup()
+  const ctx = inkCtx()
+  flushFrames()
+  const clears = ctx.clearRect.mock.calls.length
+  const images = ctx.drawImage.mock.calls.length
+  fireEvent.pointerDown(canvas, { clientX: 0, clientY: 10, pointerId: 1, pointerType: 'pen' })
+  for (let i = 1; i < 20; i++) {
+    fireEvent.pointerMove(canvas, { clientX: i * 5, clientY: 10 + (i % 3), pointerId: 1, pointerType: 'pen' })
+    flushFrames()
+  }
+  fireEvent.pointerUp(canvas, { pointerId: 1, pointerType: 'pen' })
+  flushFrames()
+  expect(ctx.clearRect.mock.calls.length).toBe(clears)
+  expect(ctx.drawImage.mock.calls.length).toBe(images)
+  expect(ctx.quadraticCurveTo.mock.calls.length).toBeGreaterThanOrEqual(18)
+})
+
+test('erasing only clears the region around touched strokes', async () => {
+  const { drag } = setup()
+  drag([[10, 10], [20, 10], [30, 10], [40, 10]])
+  drag([[10, 400], [20, 400], [30, 400], [40, 400]])
+  await userEvent.click(screen.getByRole('button', { name: 'Sudd' }))
+  const ctx = inkCtx()
+  ctx.clearRect.mockClear()
+  drag([[25, 10]])
+  flushFrames()
+  const last = ctx.clearRect.mock.calls.at(-1)!
+  expect(last[3]).toBeLessThan(100)
+})
+
+test('export finishes a pending frame first', () => {
+  const { canvas, ref } = setup()
+  const ctx = inkCtx()
+  fireEvent.pointerDown(canvas, { clientX: 10, clientY: 10, pointerId: 1, pointerType: 'pen' })
+  fireEvent.pointerMove(canvas, { clientX: 20, clientY: 10, pointerId: 1, pointerType: 'pen' })
+  fireEvent.pointerMove(canvas, { clientX: 30, clientY: 12, pointerId: 1, pointerType: 'pen' })
+  ctx.quadraticCurveTo.mockClear()
+  ref.current!.canvas()
+  expect(ctx.quadraticCurveTo).toHaveBeenCalled()
 })
 
 test('clear can be undone', async () => {
