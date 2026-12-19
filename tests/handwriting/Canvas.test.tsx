@@ -185,3 +185,65 @@ test('the pad fills the screen below it and ignores scrolling', () => {
   })
   expect(area.style.height).toBe('812px')
 })
+
+test('a resize that keeps the size does not repaint the ink', () => {
+  const { drag } = setup()
+  drag([[10, 10], [40, 10], [80, 12]])
+  flushFrames()
+  const ctx = inkCtx()
+  ctx.clearRect.mockClear()
+  ctx.quadraticCurveTo.mockClear()
+  act(() => {
+    fireEvent(window, new Event('resize'))
+  })
+  expect(ctx.clearRect).not.toHaveBeenCalled()
+  expect(ctx.quadraticCurveTo).not.toHaveBeenCalled()
+})
+
+test('the height ignores the visual viewport (zoom, keyboard, collapsing toolbar)', () => {
+  vi.spyOn(HTMLDivElement.prototype, 'getBoundingClientRect').mockReturnValue(rect(600, 420, 100))
+  vi.stubGlobal('innerHeight', 1000)
+  vi.stubGlobal('visualViewport', { height: 500, addEventListener: () => {}, removeEventListener: () => {} })
+  const { canvas } = setup()
+  expect(canvas.parentElement!.style.height).toBe('812px')
+})
+
+test('writing never touches the eraser overlay', () => {
+  const { canvas } = setup()
+  flushFrames()
+  const overlay = canvas.parentElement!.querySelector('.pen-overlay') as HTMLCanvasElement
+  const octx = contexts.get(overlay)
+  octx?.clearRect.mockClear()
+  fireEvent.pointerDown(canvas, { clientX: 0, clientY: 10, pointerId: 1, pointerType: 'pen' })
+  for (let i = 1; i < 10; i++) {
+    fireEvent.pointerMove(canvas, { clientX: i * 5, clientY: 10, pointerId: 1, pointerType: 'pen' })
+    flushFrames()
+  }
+  fireEvent.pointerUp(canvas, { pointerId: 1, pointerType: 'pen' })
+  flushFrames()
+  expect(contexts.get(overlay)?.clearRect ?? vi.fn()).not.toHaveBeenCalled()
+})
+
+test('undo during an erase gesture is not undone again when the eraser lifts', async () => {
+  const { onChange, canvas, drag } = setup()
+  drag([[10, 10], [40, 10]])
+  drag([[10, 200], [40, 200]])
+  await userEvent.click(screen.getByRole('button', { name: 'Sudd' }))
+  fireEvent.pointerDown(canvas, { clientX: 25, clientY: 200, pointerId: 5, pointerType: 'pen' })
+  await userEvent.click(screen.getByRole('button', { name: 'Ångra' })) // removes the second stroke
+  fireEvent.pointerUp(canvas, { pointerId: 5, pointerType: 'pen' })
+  await userEvent.click(screen.getByRole('button', { name: 'Ångra' })) // removes the first stroke
+  expect(onChange).toHaveBeenLastCalledWith(false)
+})
+
+test('the erase repaint region is snapped to whole device pixels', async () => {
+  const { drag } = setup()
+  drag([[10.3, 10.7], [20.6, 10.2], [30.9, 10.4]])
+  await userEvent.click(screen.getByRole('button', { name: 'Sudd' }))
+  const ctx = inkCtx()
+  ctx.clearRect.mockClear()
+  drag([[20.4, 10.5]])
+  flushFrames()
+  const args = ctx.clearRect.mock.calls.at(-1)! as number[]
+  expect(args.every((v) => Number.isInteger(v))).toBe(true)
+})

@@ -41,6 +41,7 @@ export function Canvas({ ref, onChange }: { ref?: Ref<CanvasHandle>; onChange?: 
   const active = useRef<Active | null>(null)
   const dirty = useRef<Box | null>(null) // area to repaint at the next frame after erasing
   const penSeen = useRef(false)
+  const ringShown = useRef(false) // the eraser ring is on the overlay
   const frame = useRef(0)
   const [tool, setTool] = useState<Tool>('pen')
   const [height, setHeight] = useState(420)
@@ -71,7 +72,10 @@ export function Canvas({ ref, onChange }: { ref?: Ref<CanvasHandle>; onChange?: 
   function redrawRegion(box: Box) {
     const ctx = inkCtx()
     if (!ctx) return
-    const r = padBox(box, BASE_WIDTH * 2)
+    const p = padBox(box, BASE_WIDTH * 2)
+    // whole device pixels, so the antialiased clip edge never leaves a faint seam in the ink
+    const d = dpr()
+    const r = { x0: Math.floor(p.x0 * d) / d, y0: Math.floor(p.y0 * d) / d, x1: Math.ceil(p.x1 * d) / d, y1: Math.ceil(p.y1 * d) / d }
     const w = r.x1 - r.x0
     const h = r.y1 - r.y0
     ctx.save()
@@ -86,10 +90,12 @@ export function Canvas({ ref, onChange }: { ref?: Ref<CanvasHandle>; onChange?: 
   function drawOverlay() {
     const o = overlay.current
     const ctx = o?.getContext('2d')
+    const a = active.current
+    if (!a?.last && !ringShown.current) return // nothing on the overlay and nothing to draw
     if (!o || !ctx) return
     ctx.setTransform(1, 0, 0, 1, 0, 0)
     ctx.clearRect(0, 0, o.width, o.height)
-    const a = active.current
+    ringShown.current = !!a?.last
     if (!a?.last) return
     ctx.setTransform(dpr(), 0, 0, dpr(), 0, 0)
     ctx.beginPath()
@@ -139,11 +145,16 @@ export function Canvas({ ref, onChange }: { ref?: Ref<CanvasHandle>; onChange?: 
     const r = c.getBoundingClientRect()
     // hidden (display:none, e.g. after answering): keep the bitmap so a later export still works
     if (!r.width || !r.height) return
+    const width = Math.round(r.width * dpr())
+    const height = Math.round(r.height * dpr())
+    // setting a canvas size wipes it even when unchanged, and the repaint grows with the ink
+    if (c.width === width && c.height === height) return
     for (const cv of [c, overlay.current]) {
       if (!cv) continue
-      cv.width = Math.round(r.width * dpr())
-      cv.height = Math.round(r.height * dpr())
+      cv.width = width
+      cv.height = height
     }
+    ringShown.current = false
     redrawAll()
     drawOverlay()
   }
@@ -158,8 +169,10 @@ export function Canvas({ ref, onChange }: { ref?: Ref<CanvasHandle>; onChange?: 
       const a = area.current
       if (!a) return
       const r = a.getBoundingClientRect()
-      if (!r.width && !r.height) return // hidden: keep the current size
-      const viewport = window.visualViewport?.height ?? window.innerHeight
+      if (!r.width || !r.height) return // hidden: keep the current size
+      // the layout viewport: unlike visualViewport it does not shrink with pinch zoom, the
+      // on-screen keyboard or Safari's collapsing toolbar, so the pad does not jump while scrolling
+      const viewport = document.documentElement.clientHeight || window.innerHeight
       setHeight(fitHeight(r.top + window.scrollY, viewport))
     }
     const onResize = () => {
@@ -285,10 +298,18 @@ export function Canvas({ ref, onChange }: { ref?: Ref<CanvasHandle>; onChange?: 
     notify()
   }
 
+  /** Undo/Rensa during an erase gesture: the gesture now starts from the new state, so lifting
+   * the eraser does not push the state that was just undone back into the history. */
+  function restartEraseGesture() {
+    const a = active.current
+    if (a?.before) a.before = strokes.current
+  }
+
   const undo = () => {
     const prev = history.current.pop()
     if (!prev) return
     strokes.current = prev
+    restartEraseGesture()
     dirty.current = null
     redrawAll()
     notify()
@@ -297,6 +318,7 @@ export function Canvas({ ref, onChange }: { ref?: Ref<CanvasHandle>; onChange?: 
     if (!strokes.current.length) return
     remember(strokes.current)
     strokes.current = []
+    restartEraseGesture()
     dirty.current = null
     redrawAll()
     notify()
