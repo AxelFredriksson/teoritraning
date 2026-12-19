@@ -1,4 +1,5 @@
-import { useEffect, useImperativeHandle, useRef, useState, type Ref } from 'react'
+import { useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type Ref } from 'react'
+import { fitHeight } from './fitHeight'
 import { BASE_WIDTH, boxesTouch, drawPieces, drawStroke, drawTail, erase, extendBox, makeStroke, padBox, unionBox, type Box, type Point, type Stroke } from './ink'
 
 export interface CanvasHandle {
@@ -31,7 +32,8 @@ const cancelRaf = (id: number) => (typeof cancelAnimationFrame === 'function' ? 
  * once per frame) on a low-latency canvas; erasing repaints only the area around the touched
  * strokes; the eraser ring lives on a separate overlay so it never forces an ink repaint.
  */
-export function Canvas({ ref, onChange, height = 420 }: { ref?: Ref<CanvasHandle>; onChange?: (hasInk: boolean) => void; height?: number }) {
+export function Canvas({ ref, onChange }: { ref?: Ref<CanvasHandle>; onChange?: (hasInk: boolean) => void }) {
+  const area = useRef<HTMLDivElement>(null)
   const el = useRef<HTMLCanvasElement>(null)
   const overlay = useRef<HTMLCanvasElement>(null)
   const strokes = useRef<Stroke[]>([])
@@ -41,6 +43,7 @@ export function Canvas({ ref, onChange, height = 420 }: { ref?: Ref<CanvasHandle
   const penSeen = useRef(false)
   const frame = useRef(0)
   const [tool, setTool] = useState<Tool>('pen')
+  const [height, setHeight] = useState(420)
 
   const dpr = () => window.devicePixelRatio || 1
 
@@ -129,22 +132,41 @@ export function Canvas({ ref, onChange, height = 420 }: { ref?: Ref<CanvasHandle
     hasInk: () => strokes.current.length > 0,
   }))
 
+  /** Sizes both bitmaps to the laid-out canvas and repaints all ink from the stored points. */
+  function resizeBitmaps() {
+    const c = el.current
+    if (!c) return
+    const r = c.getBoundingClientRect()
+    // hidden (display:none, e.g. after answering): keep the bitmap so a later export still works
+    if (!r.width || !r.height) return
+    for (const cv of [c, overlay.current]) {
+      if (!cv) continue
+      cv.width = Math.round(r.width * dpr())
+      cv.height = Math.round(r.height * dpr())
+    }
+    redrawAll()
+    drawOverlay()
+  }
+
+  // the bitmaps follow the pad's height
+  useLayoutEffect(resizeBitmaps, [height])
+
   useEffect(() => {
     const c = el.current
     if (!c) return
-    const resize = () => {
-      const r = c.getBoundingClientRect()
-      // hidden (display:none, e.g. after answering): keep the bitmap so a later export still works
-      if (!r.width || !r.height) return
-      for (const cv of [c, overlay.current]) {
-        if (!cv) continue
-        cv.width = Math.round(r.width * dpr())
-        cv.height = Math.round(r.height * dpr())
-      }
-      redrawAll()
-      drawOverlay()
+    const fit = () => {
+      const a = area.current
+      if (!a) return
+      const r = a.getBoundingClientRect()
+      if (!r.width && !r.height) return // hidden: keep the current size
+      const viewport = window.visualViewport?.height ?? window.innerHeight
+      setHeight(fitHeight(r.top + window.scrollY, viewport))
     }
-    resize()
+    const onResize = () => {
+      fit()
+      resizeBitmaps()
+    }
+    fit()
     // iPadOS starts text selection, the magnifier or Scribble on long presses unless touches are cancelled
     const block = (e: Event) => e.preventDefault()
     const noSelect = (e: Event) => {
@@ -154,13 +176,17 @@ export function Canvas({ ref, onChange, height = 420 }: { ref?: Ref<CanvasHandle
     c.addEventListener('touchmove', block, { passive: false })
     c.addEventListener('contextmenu', block)
     document.addEventListener('selectstart', noSelect)
-    window.addEventListener('resize', resize)
+    window.addEventListener('resize', onResize)
+    window.addEventListener('orientationchange', onResize)
+    window.visualViewport?.addEventListener('resize', onResize)
     return () => {
       c.removeEventListener('touchstart', block)
       c.removeEventListener('touchmove', block)
       c.removeEventListener('contextmenu', block)
       document.removeEventListener('selectstart', noSelect)
-      window.removeEventListener('resize', resize)
+      window.removeEventListener('resize', onResize)
+      window.removeEventListener('orientationchange', onResize)
+      window.visualViewport?.removeEventListener('resize', onResize)
       if (frame.current) cancelRaf(frame.current)
     }
   }, [])
@@ -277,7 +303,7 @@ export function Canvas({ ref, onChange, height = 420 }: { ref?: Ref<CanvasHandle
   }
 
   return (
-    <div className="pen-area" style={{ height }}>
+    <div ref={area} className="pen-area" style={{ height }}>
       <canvas
         ref={el}
         aria-label="Rityta för handskrivet svar"

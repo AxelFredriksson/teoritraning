@@ -1,4 +1,4 @@
-import { createEvent, fireEvent, render, screen } from '@testing-library/react'
+import { act, createEvent, fireEvent, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { createRef } from 'react'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
@@ -170,4 +170,18 @@ test('a resize while the canvas is hidden (0×0) keeps the current bitmap size',
   fireEvent(window, new Event('resize'))
   expect(c.width).toBe(640)
   expect(c.height).toBe(480)
+})
+
+test('the pad fills the screen below it and ignores scrolling', () => {
+  vi.spyOn(HTMLDivElement.prototype, 'getBoundingClientRect').mockReturnValue(rect(600, 420, 100))
+  vi.stubGlobal('innerHeight', 1000)
+  const { canvas } = setup()
+  const area = canvas.parentElement!
+  expect(area.style.height).toBe('812px')
+  vi.spyOn(HTMLDivElement.prototype, 'getBoundingClientRect').mockReturnValue(rect(600, 812, -200))
+  vi.stubGlobal('scrollY', 300)
+  act(() => {
+    fireEvent(window, new Event('resize'))
+  })
+  expect(area.style.height).toBe('812px')
 })
