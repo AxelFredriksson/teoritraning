@@ -33,7 +33,11 @@ export const boxesTouch = (a: Box, b: Box) => a.x0 <= b.x1 && b.x0 <= a.x1 && a.
 export type InkCtx = Pick<CanvasRenderingContext2D, 'beginPath' | 'moveTo' | 'lineTo' | 'stroke'> & {
   lineWidth: number
   lineCap: CanvasLineCap
+  lineJoin: CanvasLineJoin
 }
+
+/** Sub-segments whose widths differ less than this share one path: one stroke() call instead of many. */
+const WIDTH_STEP = 0.15
 
 /** Longest straight sub-segment, CSS px. Short enough that a curve looks round. */
 const STEP = 2
@@ -93,7 +97,11 @@ function drawSpan(ctx: InkCtx, pts: Point[], i: number) {
   const n = Math.max(1, Math.ceil((dist(p1, b1) + dist(b1, b2) + dist(b2, p2)) / STEP))
   const w1 = widthAt(p1.p)
   const w2 = widthAt(p2.p)
-  let prev: XY = p1
+  // stroke() is the expensive call: sub-segments of nearly the same width go into one path
+  let w = w1 + (w2 - w1) * (0.5 / n)
+  ctx.lineWidth = w
+  ctx.beginPath()
+  ctx.moveTo(p1.x, p1.y)
   for (let i = 1; i <= n; i++) {
     const t = i / n
     const u = 1 - t
@@ -104,13 +112,18 @@ function drawSpan(ctx: InkCtx, pts: Point[], i: number) {
             x: u * u * u * p1.x + 3 * u * u * t * b1.x + 3 * u * t * t * b2.x + t * t * t * p2.x,
             y: u * u * u * p1.y + 3 * u * u * t * b1.y + 3 * u * t * t * b2.y + t * t * t * p2.y,
           }
-    ctx.lineWidth = w1 + (w2 - w1) * ((i - 0.5) / n)
-    ctx.beginPath()
-    ctx.moveTo(prev.x, prev.y)
     ctx.lineTo(q.x, q.y)
-    ctx.stroke()
-    prev = q
+    if (i === n) break
+    const next = w1 + (w2 - w1) * ((i + 0.5) / n)
+    if (Math.abs(next - w) >= WIDTH_STEP) {
+      ctx.stroke()
+      w = next
+      ctx.lineWidth = w
+      ctx.beginPath()
+      ctx.moveTo(q.x, q.y)
+    }
   }
+  ctx.stroke()
 }
 
 /**
@@ -121,6 +134,7 @@ function drawSpan(ctx: InkCtx, pts: Point[], i: number) {
 export function drawPieces(ctx: InkCtx, s: Stroke, from: number): number {
   const pts = s.points
   ctx.lineCap = 'round'
+  ctx.lineJoin = 'round'
   if (from === 0 && pts.length) {
     const q = pts[0]
     ctx.lineWidth = widthAt(q.p)
@@ -138,7 +152,19 @@ export function drawTail(ctx: InkCtx, s: Stroke) {
   const n = s.points.length
   if (n < 2) return
   ctx.lineCap = 'round'
+  ctx.lineJoin = 'round'
   drawSpan(ctx, s.points, n - 2)
+}
+
+/** What drawTail covers (without the line width), or null for a stroke of one point. */
+export function tailBox(s: Stroke): Box | null {
+  const n = s.points.length
+  if (n < 2) return null
+  const [p0, p1, p2, p3] = spanAt(s.points, n - 2)
+  let box: Box = extendBox({ x0: p1.x, y0: p1.y, x1: p1.x, y1: p1.y }, p2)
+  const c = spanControls(p0, p1, p2, p3)
+  if (c) box = extendBox(extendBox(box, c.b1), c.b2)
+  return box
 }
 
 export function drawStroke(ctx: InkCtx, s: Stroke) {

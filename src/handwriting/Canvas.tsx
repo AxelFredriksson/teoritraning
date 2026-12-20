@@ -1,6 +1,6 @@
 import { useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type Ref } from 'react'
 import { fitHeight } from './fitHeight'
-import { BASE_WIDTH, boxesTouch, drawPieces, drawStroke, drawTail, erase, extendBox, makeStroke, padBox, unionBox, type Box, type Point, type Stroke } from './ink'
+import { BASE_WIDTH, boxesTouch, drawPieces, drawStroke, drawTail, erase, extendBox, makeStroke, padBox, tailBox, unionBox, type Box, type Point, type Stroke } from './ink'
 
 export interface CanvasHandle {
   canvas(): HTMLCanvasElement | null
@@ -42,6 +42,7 @@ export function Canvas({ ref, onChange }: { ref?: Ref<CanvasHandle>; onChange?: 
   const dirty = useRef<Box | null>(null) // area to repaint at the next frame after erasing
   const penSeen = useRef(false)
   const ringShown = useRef(false) // the eraser ring is on the overlay
+  const tip = useRef<Box | null>(null) // device-px area of the live tip on the overlay
   const frame = useRef(0)
   const [tool, setTool] = useState<Tool>('pen')
   const [height, setHeight] = useState(420)
@@ -105,6 +106,31 @@ export function Canvas({ ref, onChange }: { ref?: Ref<CanvasHandle>; onChange?: 
     ctx.stroke()
   }
 
+  /**
+   * The newest span (last two samples) on the overlay. The ink canvas only gets a span once the
+   * sample after it has arrived, since the spline needs it to bend right; without the tip the ink
+   * would trail a whole sample (about a frame, 20-30 px when writing fast) behind the pen.
+   */
+  function drawTip() {
+    const ctx = overlay.current?.getContext('2d')
+    if (!ctx) return
+    const old = tip.current
+    if (old) {
+      ctx.setTransform(1, 0, 0, 1, 0, 0)
+      ctx.clearRect(old.x0, old.y0, old.x1 - old.x0, old.y1 - old.y0)
+      tip.current = null
+    }
+    const s = active.current?.stroke
+    const b = s && tailBox(s)
+    if (!s || !b) return
+    const d = dpr()
+    ctx.setTransform(d, 0, 0, d, 0, 0)
+    ctx.strokeStyle = INK
+    drawTail(ctx, s)
+    const p = padBox(b, BASE_WIDTH + 1)
+    tip.current = { x0: Math.floor(p.x0 * d), y0: Math.floor(p.y0 * d), x1: Math.ceil(p.x1 * d), y1: Math.ceil(p.y1 * d) }
+  }
+
   function onFrame() {
     frame.current = 0
     if (dirty.current) {
@@ -116,6 +142,7 @@ export function Canvas({ ref, onChange }: { ref?: Ref<CanvasHandle>; onChange?: 
       const ctx = inkCtx()
       if (ctx) a.drawn = drawPieces(ctx, a.stroke, a.drawn)
     }
+    if (a?.stroke || tip.current) drawTip()
     drawOverlay()
   }
 
@@ -155,6 +182,7 @@ export function Canvas({ ref, onChange }: { ref?: Ref<CanvasHandle>; onChange?: 
       cv.height = height
     }
     ringShown.current = false
+    tip.current = null
     redrawAll()
     drawOverlay()
   }

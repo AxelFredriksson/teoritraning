@@ -1,5 +1,5 @@
 import { expect, test, vi } from 'vitest'
-import { drawPieces, drawStroke, erase, makeStroke, widthAt, type InkCtx, type Point, type Stroke } from '../../src/handwriting/ink'
+import { drawPieces, drawStroke, drawTail, erase, makeStroke, tailBox, widthAt, type InkCtx, type Point, type Stroke } from '../../src/handwriting/ink'
 
 const line = (x0: number, x1: number, y = 0, step = 2): Stroke => {
   const points: Point[] = []
@@ -8,20 +8,19 @@ const line = (x0: number, x1: number, y = 0, step = 2): Stroke => {
 }
 const dot = (x: number, y: number): Stroke => makeStroke([{ x, y, p: 0.5 }], true)
 
-/** Records every drawn segment (from, to, width at the time of stroke()). */
+/** Records every drawn segment (from, to, width at the time of stroke()); one path may hold many. */
 function fakeCtx() {
   const segs: { from: [number, number]; to: [number, number]; w: number }[] = []
-  let from: [number, number] = [0, 0]
-  let to: [number, number] = [0, 0]
+  let path: [number, number][][] = []
   const ctx = {
     lineWidth: 1,
     lineCap: 'butt',
-    beginPath: vi.fn(),
-    moveTo: vi.fn((x: number, y: number) => (from = to = [x, y])),
-    lineTo: vi.fn((x: number, y: number) => (to = [x, y])),
-    quadraticCurveTo: vi.fn(),
+    lineJoin: 'miter',
+    beginPath: vi.fn(() => (path = [])),
+    moveTo: vi.fn((x: number, y: number) => path.push([[x, y]])),
+    lineTo: vi.fn((x: number, y: number) => path.at(-1)!.push([x, y])),
     stroke: vi.fn(function (this: { lineWidth: number }) {
-      segs.push({ from, to, w: this.lineWidth })
+      for (const sub of path) for (let i = 1; i < sub.length; i++) segs.push({ from: sub[i - 1], to: sub[i], w: this.lineWidth })
     }),
   }
   return { ctx: ctx as unknown as InkCtx, segs }
@@ -143,4 +142,25 @@ test("a stroke's box holds all of its curve, also where the spline bulges past t
   drawStroke(ctx, s)
   const out = Math.max(...segs.flatMap((g) => [g.from, g.to]).map(([x, y]) => Math.max(s.box.x0 - x, x - s.box.x1, s.box.y0 - y, y - s.box.y1)))
   expect(out).toBeLessThanOrEqual(1e-9)
+})
+
+test('a span of even width is drawn with a single stroke() call', () => {
+  const { ctx } = fakeCtx()
+  drawStroke(ctx, makeStroke([pt(0, 0), pt(40, 0), pt(80, 30), pt(120, 30)], true))
+  // a dot plus one call per span
+  expect((ctx.stroke as unknown as ReturnType<typeof vi.fn>).mock.calls.length).toBe(4)
+})
+
+test('tailBox holds the tail drawn by drawTail', () => {
+  const { ctx, segs } = fakeCtx()
+  const s = makeStroke([pt(0, 0), pt(40, 0), pt(41, 6), pt(0, 8)], true)
+  drawTail(ctx, s)
+  const b = tailBox(s)!
+  for (const g of segs) for (const [x, y] of [g.from, g.to]) {
+    expect(x).toBeGreaterThanOrEqual(b.x0 - 1e-9)
+    expect(x).toBeLessThanOrEqual(b.x1 + 1e-9)
+    expect(y).toBeGreaterThanOrEqual(b.y0 - 1e-9)
+    expect(y).toBeLessThanOrEqual(b.y1 + 1e-9)
+  }
+  expect(tailBox(dot(1, 1))).toBeNull()
 })

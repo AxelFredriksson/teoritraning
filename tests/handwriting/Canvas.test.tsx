@@ -208,12 +208,10 @@ test('the height ignores the visual viewport (zoom, keyboard, collapsing toolbar
   expect(canvas.parentElement!.style.height).toBe('812px')
 })
 
-test('writing never touches the eraser overlay', () => {
+test('writing never clears the whole overlay, only the small area of the live tip', () => {
   const { canvas } = setup()
   flushFrames()
   const overlay = canvas.parentElement!.querySelector('.pen-overlay') as HTMLCanvasElement
-  const octx = contexts.get(overlay)
-  octx?.clearRect.mockClear()
   fireEvent.pointerDown(canvas, { clientX: 0, clientY: 10, pointerId: 1, pointerType: 'pen' })
   for (let i = 1; i < 10; i++) {
     fireEvent.pointerMove(canvas, { clientX: i * 5, clientY: 10, pointerId: 1, pointerType: 'pen' })
@@ -221,7 +219,25 @@ test('writing never touches the eraser overlay', () => {
   }
   fireEvent.pointerUp(canvas, { pointerId: 1, pointerType: 'pen' })
   flushFrames()
-  expect(contexts.get(overlay)?.clearRect ?? vi.fn()).not.toHaveBeenCalled()
+  const clears = (contexts.get(overlay)?.clearRect.mock.calls ?? []) as number[][]
+  expect(clears.length).toBeGreaterThan(0)
+  for (const [, , w, h] of clears) expect(w * h).toBeLessThan((overlay.width * overlay.height) / 10)
+})
+
+test('the newest span is drawn at once as a tip on the overlay and removed when the pen lifts', () => {
+  const { canvas } = setup()
+  flushFrames()
+  const overlay = canvas.parentElement!.querySelector('.pen-overlay') as HTMLCanvasElement
+  fireEvent.pointerDown(canvas, { clientX: 10, clientY: 10, pointerId: 1, pointerType: 'pen' })
+  fireEvent.pointerMove(canvas, { clientX: 40, clientY: 10, pointerId: 1, pointerType: 'pen' })
+  flushFrames()
+  const octx = contexts.get(overlay)!
+  // two samples: nothing on the ink canvas yet but the dot, the span to the pen is on the overlay
+  expect(octx.lineTo).toHaveBeenLastCalledWith(40, 10)
+  octx.clearRect.mockClear()
+  fireEvent.pointerUp(canvas, { pointerId: 1, pointerType: 'pen' })
+  flushFrames()
+  expect(octx.clearRect).toHaveBeenCalledTimes(1)
 })
 
 test('undo during an erase gesture is not undone again when the eraser lifts', async () => {
