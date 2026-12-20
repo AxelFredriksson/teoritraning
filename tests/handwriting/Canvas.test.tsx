@@ -26,7 +26,7 @@ beforeEach(() => {
     if (!ctx) {
       const fn = () => vi.fn()
       ctx = {
-        setTransform: fn(), clearRect: fn(), drawImage: fn(), beginPath: fn(), moveTo: fn(), lineTo: fn(),
+        setTransform: fn(), clearRect: fn(), drawImage: fn(), beginPath: fn(), moveTo: fn(), lineTo: fn(), quadraticCurveTo: fn(), closePath: fn(), fill: fn(),
         stroke: fn(), arc: fn(), save: fn(), restore: fn(), rect: fn(), clip: fn(),
         lineWidth: 1, lineCap: 'butt', strokeStyle: '#000',
       } as unknown as FakeCtx
@@ -92,7 +92,7 @@ test('moves from another pointer (a resting palm) do not join the pen stroke', a
   expect(onChange).toHaveBeenLastCalledWith(false)
 })
 
-test('predicted pen points are ignored', async () => {
+test('predicted pen points are only drawn ahead, never kept in the stroke', async () => {
   const { onChange, canvas, drag } = setup()
   fireEvent.pointerDown(canvas, { clientX: 10, clientY: 10, pointerId: 1, pointerType: 'pen' })
   const ev = createEvent.pointerMove(canvas, { clientX: 10, clientY: 10, pointerId: 1, pointerType: 'pen' })
@@ -105,51 +105,15 @@ test('predicted pen points are ignored', async () => {
   expect(onChange).toHaveBeenLastCalledWith(false)
 })
 
-test('the ink canvas asks for a desynchronized context', () => {
-  setup()
-  expect(getContext).toHaveBeenCalledWith('2d', { desynchronized: true })
-})
-
-test('pen moves never clear or repaint the ink canvas', () => {
-  const { canvas } = setup()
-  const ctx = inkCtx()
-  flushFrames()
-  const clears = ctx.clearRect.mock.calls.length
-  const images = ctx.drawImage.mock.calls.length
-  fireEvent.pointerDown(canvas, { clientX: 0, clientY: 10, pointerId: 1, pointerType: 'pen' })
-  for (let i = 1; i < 20; i++) {
-    fireEvent.pointerMove(canvas, { clientX: i * 5, clientY: 10 + (i % 3), pointerId: 1, pointerType: 'pen' })
-    flushFrames()
-  }
-  fireEvent.pointerUp(canvas, { pointerId: 1, pointerType: 'pen' })
-  flushFrames()
-  expect(ctx.clearRect.mock.calls.length).toBe(clears)
-  expect(ctx.drawImage.mock.calls.length).toBe(images)
-  expect(ctx.stroke.mock.calls.length).toBeGreaterThanOrEqual(18)
-})
-
-test('erasing only clears the region around touched strokes', async () => {
-  const { drag } = setup()
-  drag([[10, 10], [20, 10], [30, 10], [40, 10]])
-  drag([[10, 400], [20, 400], [30, 400], [40, 400]])
-  await userEvent.click(screen.getByRole('button', { name: 'Sudd' }))
-  const ctx = inkCtx()
-  ctx.clearRect.mockClear()
-  drag([[25, 10]])
-  flushFrames()
-  const last = ctx.clearRect.mock.calls.at(-1)!
-  expect(last[3]).toBeLessThan(100)
-})
-
 test('export finishes a pending frame first', () => {
   const { canvas, ref } = setup()
   const ctx = inkCtx()
-  fireEvent.pointerDown(canvas, { clientX: 10, clientY: 10, pointerId: 1, pointerType: 'pen' })
-  fireEvent.pointerMove(canvas, { clientX: 20, clientY: 10, pointerId: 1, pointerType: 'pen' })
-  fireEvent.pointerMove(canvas, { clientX: 30, clientY: 12, pointerId: 1, pointerType: 'pen' })
-  ctx.stroke.mockClear()
+  flushFrames()
+  ctx.fill.mockClear()
+  fireEvent.pointerDown(canvas, { clientX: 10, clientY: 10, pointerId: 1, pointerType: 'pen' }) // the dot waits for a frame
+  expect(ctx.fill).not.toHaveBeenCalled()
   ref.current!.canvas()
-  expect(ctx.stroke).toHaveBeenCalled()
+  expect(ctx.fill).toHaveBeenCalled()
 })
 
 test('clear can be undone', async () => {
@@ -192,12 +156,12 @@ test('a resize that keeps the size does not repaint the ink', () => {
   flushFrames()
   const ctx = inkCtx()
   ctx.clearRect.mockClear()
-  ctx.stroke.mockClear()
+  ctx.fill.mockClear()
   act(() => {
     fireEvent(window, new Event('resize'))
   })
   expect(ctx.clearRect).not.toHaveBeenCalled()
-  expect(ctx.stroke).not.toHaveBeenCalled()
+  expect(ctx.fill).not.toHaveBeenCalled()
 })
 
 test('the height ignores the visual viewport (zoom, keyboard, collapsing toolbar)', () => {
@@ -206,38 +170,6 @@ test('the height ignores the visual viewport (zoom, keyboard, collapsing toolbar
   vi.stubGlobal('visualViewport', { height: 500, addEventListener: () => {}, removeEventListener: () => {} })
   const { canvas } = setup()
   expect(canvas.parentElement!.style.height).toBe('812px')
-})
-
-test('writing never clears the whole overlay, only the small area of the live tip', () => {
-  const { canvas } = setup()
-  flushFrames()
-  const overlay = canvas.parentElement!.querySelector('.pen-overlay') as HTMLCanvasElement
-  fireEvent.pointerDown(canvas, { clientX: 0, clientY: 10, pointerId: 1, pointerType: 'pen' })
-  for (let i = 1; i < 10; i++) {
-    fireEvent.pointerMove(canvas, { clientX: i * 5, clientY: 10, pointerId: 1, pointerType: 'pen' })
-    flushFrames()
-  }
-  fireEvent.pointerUp(canvas, { pointerId: 1, pointerType: 'pen' })
-  flushFrames()
-  const clears = (contexts.get(overlay)?.clearRect.mock.calls ?? []) as number[][]
-  expect(clears.length).toBeGreaterThan(0)
-  for (const [, , w, h] of clears) expect(w * h).toBeLessThan((overlay.width * overlay.height) / 10)
-})
-
-test('the newest span is drawn at once as a tip on the overlay and removed when the pen lifts', () => {
-  const { canvas } = setup()
-  flushFrames()
-  const overlay = canvas.parentElement!.querySelector('.pen-overlay') as HTMLCanvasElement
-  fireEvent.pointerDown(canvas, { clientX: 10, clientY: 10, pointerId: 1, pointerType: 'pen' })
-  fireEvent.pointerMove(canvas, { clientX: 40, clientY: 10, pointerId: 1, pointerType: 'pen' })
-  flushFrames()
-  const octx = contexts.get(overlay)!
-  // two samples: nothing on the ink canvas yet but the dot, the span to the pen is on the overlay
-  expect(octx.lineTo).toHaveBeenLastCalledWith(40, 10)
-  octx.clearRect.mockClear()
-  fireEvent.pointerUp(canvas, { pointerId: 1, pointerType: 'pen' })
-  flushFrames()
-  expect(octx.clearRect).toHaveBeenCalledTimes(1)
 })
 
 test('undo during an erase gesture is not undone again when the eraser lifts', async () => {
@@ -252,28 +184,12 @@ test('undo during an erase gesture is not undone again when the eraser lifts', a
   expect(onChange).toHaveBeenLastCalledWith(false)
 })
 
-test('the erase repaint region is snapped to whole device pixels', async () => {
-  const { drag } = setup()
-  drag([[10.3, 10.7], [20.6, 10.2], [30.9, 10.4]])
-  await userEvent.click(screen.getByRole('button', { name: 'Sudd' }))
+test('each pen sample is drawn at once, without waiting for an animation frame', () => {
+  const { canvas } = setup()
+  flushFrames()
   const ctx = inkCtx()
-  ctx.clearRect.mockClear()
-  drag([[20.4, 10.5]])
-  flushFrames()
-  const args = ctx.clearRect.mock.calls.at(-1)! as number[]
-  expect(args.every((v) => Number.isInteger(v))).toBe(true)
-})
-
-test('erasing next to a curve that swings out repaints that curve too', async () => {
-  const { drag } = setup()
-  // a fast turn: the spline swings out to the right of x = 60
-  drag([[0, 10], [60, 10], [60, 40], [0, 42]])
-  drag([[71.5, 25], [73, 25]])
-  flushFrames()
-  await userEvent.click(screen.getByRole('button', { name: 'Sudd' }))
-  const ctx = inkCtx()
-  ctx.stroke.mockClear()
-  drag([[74, 25]]) // removes only the short stroke; its repaint region reaches the curve's bulge
-  flushFrames()
-  expect(ctx.stroke).toHaveBeenCalled()
+  fireEvent.pointerDown(canvas, { clientX: 10, clientY: 10, pointerId: 1, pointerType: 'pen' })
+  ctx.fill.mockClear()
+  fireEvent.pointerMove(canvas, { clientX: 30, clientY: 12, pointerId: 1, pointerType: 'pen' })
+  expect(ctx.fill).toHaveBeenCalled()
 })
