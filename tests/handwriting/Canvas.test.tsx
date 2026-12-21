@@ -68,6 +68,47 @@ test('a single tap leaves ink (dots are kept)', () => {
   expect(onChange).toHaveBeenLastCalledWith(true)
 })
 
+test('fingers and palms never draw or erase, even before the pen has been used', async () => {
+  const { onChange, drag } = setup()
+  drag([[10, 10]], 7, 'touch')
+  drag([[10, 10], [80, 40]], 8, 'touch')
+  expect(onChange).not.toHaveBeenCalled()
+  drag([[10, 10], [40, 10]])
+  await userEvent.click(screen.getByRole('button', { name: 'Sudd' }))
+  drag([[25, 0], [25, 20]], 9, 'touch')
+  expect(onChange).toHaveBeenLastCalledWith(true)
+})
+
+test('the mouse still draws', () => {
+  const { onChange, drag } = setup()
+  drag([[10, 10], [40, 10]], 1, 'mouse')
+  expect(onChange).toHaveBeenLastCalledWith(true)
+})
+
+test('fingers can pinch-zoom over the pad; the pencil never scrolls or zooms', () => {
+  const { canvas } = setup()
+  expect((canvas as HTMLCanvasElement).style.touchAction).toBe('pinch-zoom')
+  const touchStart = (touchType: string) => {
+    const ev = createEvent.touchStart(canvas, { changedTouches: [{ identifier: 1, touchType }], touches: [{ identifier: 1, touchType }] })
+    fireEvent(canvas, ev)
+    return ev.defaultPrevented
+  }
+  expect(touchStart('direct')).toBe(false)
+  expect(touchStart('stylus')).toBe(true)
+})
+
+test('palm movement while the pen writes does not start a zoom', () => {
+  const { canvas } = setup()
+  fireEvent.pointerDown(canvas, { clientX: 10, clientY: 10, pointerId: 1, pointerType: 'pen' })
+  const ev = createEvent.touchMove(canvas, { changedTouches: [{ identifier: 2, touchType: 'direct' }], touches: [{ identifier: 2, touchType: 'direct' }] })
+  fireEvent(canvas, ev)
+  expect(ev.defaultPrevented).toBe(true)
+  fireEvent.pointerUp(canvas, { pointerId: 1, pointerType: 'pen' })
+  const later = createEvent.touchMove(canvas, { changedTouches: [{ identifier: 2, touchType: 'direct' }], touches: [{ identifier: 2, touchType: 'direct' }] })
+  fireEvent(canvas, later)
+  expect(later.defaultPrevented).toBe(false)
+})
+
 test('the eraser removes ink and undo brings it back', async () => {
   const { onChange, drag } = setup()
   drag([[10, 10], [40, 10]])

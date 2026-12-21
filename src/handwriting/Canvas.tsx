@@ -14,7 +14,6 @@ const MAX_HISTORY = 200
 type Tool = 'pen' | 'eraser'
 type Active = {
   id: number
-  touch: boolean
   rect: DOMRect
   stroke?: Stroke // pen gesture
   ahead?: Point[] // pen gesture: where the browser predicts the pen is going; drawn, never kept
@@ -27,8 +26,14 @@ const raf = (cb: () => void): number =>
   typeof requestAnimationFrame === 'function' ? requestAnimationFrame(cb) : window.setTimeout(cb, 16)
 const cancelRaf = (id: number) => (typeof cancelAnimationFrame === 'function' ? cancelAnimationFrame(id) : window.clearTimeout(id))
 
+/** A stylus contact. Safari and Chrome say so per touch; elsewhere fall back to the last pointer. */
+const isStylus = (e: TouchEvent, lastPointer: string) =>
+  [...e.changedTouches].some((t) => (t as Touch & { touchType?: string }).touchType === 'stylus') ||
+  ([...e.changedTouches].every((t) => (t as Touch & { touchType?: string }).touchType === undefined) && lastPointer === 'pen')
+
 /**
- * Handwriting pad. Finished strokes live on an offscreen canvas rendered once; each pen sample
+ * Handwriting pad. Only the pen (or a mouse) draws: fingers and palms never leave ink, and two
+ * fingers pinch-zoom over the pad like anywhere else on the page. Finished strokes live on an offscreen canvas rendered once; each pen sample
  * draws the live stroke (smoothed by perfect-freehand) right away in the event handler, plus the
  * points the browser predicts, so the ink keeps up with the pen.
  */
@@ -39,8 +44,8 @@ export function Canvas({ ref, onChange }: { ref?: Ref<CanvasHandle>; onChange?: 
   const strokes = useRef<Stroke[]>([])
   const history = useRef<Stroke[][]>([])
   const active = useRef<Active | null>(null)
-  const penSeen = useRef(false)
   const frame = useRef(0)
+  const lastPointer = useRef('')
   const [tool, setTool] = useState<Tool>('pen')
   const [height, setHeight] = useState(420)
 
@@ -151,21 +156,30 @@ export function Canvas({ ref, onChange }: { ref?: Ref<CanvasHandle>; onChange?: 
       resizeBitmap()
     }
     fit()
-    // iPadOS starts text selection, the magnifier or Scribble on long presses unless touches are cancelled
+    // iPadOS starts text selection, the magnifier or Scribble under the pencil unless its touches are
+    // cancelled. Finger touches are left to the browser so two fingers can pinch-zoom (touch-action
+    // pinch-zoom keeps a single finger or palm from scrolling), except while the pen writes, so a
+    // shifting palm cannot start a zoom mid-stroke.
     const block = (e: Event) => e.preventDefault()
+    const onTouchStart = (e: TouchEvent) => {
+      if (isStylus(e, lastPointer.current)) e.preventDefault()
+    }
+    const onTouchMove = (e: TouchEvent) => {
+      if (active.current || isStylus(e, lastPointer.current)) e.preventDefault()
+    }
     const noSelect = (e: Event) => {
       if (active.current) e.preventDefault()
     }
-    c.addEventListener('touchstart', block, { passive: false })
-    c.addEventListener('touchmove', block, { passive: false })
+    c.addEventListener('touchstart', onTouchStart, { passive: false })
+    c.addEventListener('touchmove', onTouchMove, { passive: false })
     c.addEventListener('contextmenu', block)
     document.addEventListener('selectstart', noSelect)
     window.addEventListener('resize', onResize)
     window.addEventListener('orientationchange', onResize)
     window.visualViewport?.addEventListener('resize', onResize)
     return () => {
-      c.removeEventListener('touchstart', block)
-      c.removeEventListener('touchmove', block)
+      c.removeEventListener('touchstart', onTouchStart)
+      c.removeEventListener('touchmove', onTouchMove)
       c.removeEventListener('contextmenu', block)
       document.removeEventListener('selectstart', noSelect)
       window.removeEventListener('resize', onResize)
@@ -201,28 +215,14 @@ export function Canvas({ ref, onChange }: { ref?: Ref<CanvasHandle>; onChange?: 
     return true
   }
 
-  function cancelActive() {
-    const a = active.current
-    active.current = null
-    if (a?.before && strokes.current !== a.before) {
-      strokes.current = a.before
-      renderBase()
-    }
-    schedule()
-  }
-
   function down(e: React.PointerEvent<HTMLCanvasElement>) {
+    lastPointer.current = e.pointerType
+    if (e.pointerType === 'touch') return // fingers and palms never draw: pen only
     const isPen = e.pointerType === 'pen'
-    if (isPen) {
-      penSeen.current = true
-      if (active.current?.touch) cancelActive() // the palm landed before the pen
-    } else if (e.pointerType === 'touch' && penSeen.current) {
-      return // palm rejection once a pen is in use
-    }
     if (active.current) return
     e.preventDefault()
     e.currentTarget.setPointerCapture?.(e.pointerId)
-    const a: Active = { id: e.pointerId, touch: e.pointerType === 'touch', rect: e.currentTarget.getBoundingClientRect() }
+    const a: Active = { id: e.pointerId, rect: e.currentTarget.getBoundingClientRect() }
     active.current = a
     const pt = pos(a, e.nativeEvent)
     if (tool === 'pen') {
@@ -294,7 +294,7 @@ export function Canvas({ ref, onChange }: { ref?: Ref<CanvasHandle>; onChange?: 
         ref={el}
         aria-label="Rityta för handskrivet svar"
         className={tool === 'eraser' ? 'erasing' : undefined}
-        style={{ width: '100%', height: '100%', touchAction: 'none', display: 'block' }}
+        style={{ width: '100%', height: '100%', touchAction: 'pinch-zoom', display: 'block' }}
         onPointerDown={down}
         onPointerMove={move}
         onPointerUp={up}
