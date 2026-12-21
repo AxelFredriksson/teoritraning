@@ -1,6 +1,21 @@
 import type { Supa } from '../lib/supabase'
 import type { CardRow, CardState, ConceptRow, GradeResult, Verdict } from '../types'
 
+type Page = PromiseLike<{ data: unknown[] | null; error: { message: string } | null }>
+
+/** Supabase hands out at most 1000 rows per request; read a query page by page until a short page. */
+const PAGE = 1000
+async function selectAll<T = Record<string, unknown>>(page: (from: number, to: number) => Page): Promise<{ data: T[]; error: { message: string } | null }> {
+  const data: T[] = []
+  for (let from = 0; ; from += PAGE) {
+    const r = await page(from, from + PAGE - 1)
+    if (r.error) return { data, error: r.error }
+    const rows = (r.data ?? []) as T[]
+    data.push(...rows)
+    if (rows.length < PAGE) return { data, error: null }
+  }
+}
+
 export interface Stats {
   points: number
   streak: number
@@ -137,17 +152,17 @@ export function createApi(client: Supa) {
     async loadCourse(courseId: string): Promise<CourseData> {
       const uid = await userId()
       const [concepts, cards, states, stats] = await Promise.all([
-        client.from('concepts').select('*').eq('course_id', courseId),
-        client.from('cards').select('*').eq('course_id', courseId),
-        client.from('card_state').select('card_id, fsrs, due, last_verdict').eq('user_id', uid),
+        selectAll<ConceptRow>((a, b) => client.from('concepts').select('*').eq('course_id', courseId).order('id').range(a, b)),
+        selectAll<CardRow>((a, b) => client.from('cards').select('*').eq('course_id', courseId).order('id').range(a, b)),
+        selectAll<{ card_id: string; fsrs: unknown; due: string; last_verdict: Verdict | null }>((a, b) => client.from('card_state').select('card_id, fsrs, due, last_verdict').eq('user_id', uid).order('card_id').range(a, b)),
         client.from('user_stats').select('*').eq('user_id', uid).maybeSingle(),
       ])
       const err = [concepts, cards, states, stats].find((x) => x.error)
       if (err) throw new Error(err.error!.message)
       return {
-        concepts: concepts.data as ConceptRow[],
-        cards: cards.data as CardRow[],
-        states: new Map((states.data ?? []).map((s) => [s.card_id as string, { fsrs: s.fsrs, due: s.due, lastVerdict: s.last_verdict ?? null } as CardState])),
+        concepts: concepts.data,
+        cards: cards.data,
+        states: new Map(states.data.map((s) => [s.card_id, { fsrs: s.fsrs, due: s.due, lastVerdict: s.last_verdict ?? null } as CardState])),
         stats: stats.data
           ? { points: stats.data.points, streak: stats.data.streak, lastActive: stats.data.last_active }
           : { points: 0, streak: 0, lastActive: null },

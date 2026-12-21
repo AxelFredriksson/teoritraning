@@ -154,7 +154,7 @@ test('loadCourse maps last_verdict to lastVerdict', async () => {
   }
   const selected: Record<string, string> = {}
   const query = (table: string) => {
-    const q = { eq: () => q, maybeSingle: () => q, then: (ok: (r: Res) => void) => ok({ data: rows[table], error: null }) }
+    const q = { eq: () => q, order: () => q, range: () => q, maybeSingle: () => q, then: (ok: (r: Res) => void) => ok({ data: rows[table], error: null }) }
     return q
   }
   const client = {
@@ -164,6 +164,37 @@ test('loadCourse maps last_verdict to lastVerdict', async () => {
   const d = await createApi(client as never).loadCourse('TATA77')
   expect(selected.card_state).toContain('last_verdict')
   expect(d.states.get('c1')?.lastVerdict).toBe('incorrect')
+})
+
+test('loadCourse fetches every card past the 1000-row cap, page by page', async () => {
+  const MAX = 1000 // Supabase's default max rows per request
+  const all: Record<string, unknown[]> = {
+    concepts: [{ id: 'k1' }],
+    cards: Array.from({ length: 2345 }, (_, i) => ({ id: `c${String(i).padStart(4, '0')}` })),
+    card_state: Array.from({ length: 1001 }, (_, i) => ({ card_id: `c${String(i).padStart(4, '0')}`, fsrs: {}, due: '2026-10-25T00:00:00Z' })),
+  }
+  const query = (table: string) => {
+    let from = 0, to = Infinity
+    const q = {
+      eq: () => q, order: () => q, maybeSingle: () => q,
+      range: (a: number, b: number) => { from = a; to = b; return q },
+      then: (ok: (r: Res) => void) => {
+        if (table === 'user_stats') return ok({ data: null, error: null })
+        const rows = all[table].slice(from, Math.min(to + 1, from + MAX))
+        ok({ data: rows, error: null })
+      },
+    }
+    return q
+  }
+  const client = {
+    from: (table: string) => ({ select: () => query(table) }),
+    auth: { getUser: async () => ({ data: { user: { id: 'u1' } } }) },
+  }
+  const d = await createApi(client as never).loadCourse('TPPE29')
+  expect(d.cards).toHaveLength(2345)
+  expect(new Set(d.cards.map((c) => c.id)).size).toBe(2345)
+  expect(d.states.size).toBe(1001)
+  expect(d.concepts).toHaveLength(1)
 })
 
 test('resetConcept calls the concept reset rpc and drops queued reviews for that concept', async () => {
